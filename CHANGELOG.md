@@ -4,6 +4,15 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- With `icons: false`, a sub-agent notice or an extension message drew a stray `…` at the right edge of its body when
+  the text fitted (#105, thanks @Hellcake).
+- With `icons: true`, a sub-agent notice's top border stopped one cell short of the right edge (#106, thanks
+  @Hellcake).
+
 ## [0.12.0] - 2026-11-28
 
 ### Added
