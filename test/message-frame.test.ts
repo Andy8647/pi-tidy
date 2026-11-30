@@ -395,6 +395,33 @@ test("a notice with only a type keeps the kind word in the border", () => {
   assert.ok(top.includes("watchdog blocker"), "the kind word, then the severity");
 });
 
+test("a notice and an extension's padded rows fit their frame: no ellipsis, every row full width (#105, #106)", () => {
+  // The repro from #105: a renderer that pads its row out to the width it is given.
+  const padded = () => ({ render: (width: number) => ["Short custom message".padEnd(width)], invalidate() {} });
+  const notice = {
+    customType: "subagent_control_notice",
+    content: "Short subagent notice",
+    details: { event: { agent: "Scout", type: "done" } },
+  };
+  for (const icons of [false, true]) {
+    patchContainerBoxes(COLORS, { icons, includeUser: true });
+    for (const width of [40, 74]) {
+      for (const [what, component] of [
+        ["notice", new CustomMessageComponent(notice as any, notDrawn as any)],
+        ["custom", new CustomMessageComponent({ customType: "frame-probe", content: "x" } as any, padded as any)],
+      ] as const) {
+        const { out } = withColors(() => (component as any).render(width) as string[]);
+        const rows = out.filter((row) => row !== "");
+        for (const row of rows) {
+          assert.equal(visibleWidth(row), width, `${what}, icons ${icons}, width ${width}: ${JSON.stringify(plainRow(row))}`);
+          assert.ok(!plainRow(row).includes("…"), `${what}, icons ${icons}: padding alone is not clipped`);
+        }
+        assert.ok(plainRow(rows[0]!).endsWith("╮"), `${what}, icons ${icons}: the top border reaches the right edge`);
+      }
+    }
+  }
+});
+
 test("unknown border color falls back to the original render", () => {
   patchMessageBoxes(COLORS, true);
   const component = new CompactionSummaryMessageComponent(fakeMessage() as any);

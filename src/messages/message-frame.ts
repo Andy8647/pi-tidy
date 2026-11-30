@@ -288,7 +288,9 @@ function frameNotice(
   const { icons } = live;
   const tone = notice.tone ?? live.borderColors.custom;
   const w = Math.max(4, width);
-  const contentWidth = Math.max(1, icons ? w - 4 : w - 2);
+  // The border and a one-cell inset on each side. The icon is in the border, not
+  // in a body row, so the width does not depend on it (#105).
+  const contentWidth = Math.max(1, w - 4);
   const message = component.message ?? {};
   const open = noticeOpen.get(message) ?? (component as unknown as { _expanded?: boolean })._expanded === true;
   const body = noticeBody(message, contentWidth, open, theme, notice);
@@ -301,9 +303,9 @@ function frameNotice(
     .join(" ");
   const clipped = clipToWidth(label, Math.max(1, w - 6));
   const out = drawFrame(body.map((line) => ` ${line}`), w, theme, tone);
-  // The glyph fills the cell the width table gives it, so the label is one cell
-  // wider than measured whenever it leads with one.
-  out[0] = labeledTopBorder(w, theme, tone, clipped, "left", 1, visibleWidth(clipped) + (icons ? 1 : 0));
+  // The terminal gives the glyph the cells the width table does, as in every
+  // other labelled border: one more here left the top border a cell short (#106).
+  out[0] = labeledTopBorder(w, theme, tone, clipped);
   component.__noticeFrame = { rows: out.length };
   return out;
 }
@@ -340,9 +342,9 @@ function frameCustom(
   const { icons } = live;
   const borderColor = live.borderColors.custom;
   const w = Math.max(4, width);
-  // Border, then the one-cell inset every body row gets (and two more when the
-  // icon is drawn into the border, which no row of the body has to make room for).
-  const contentWidth = Math.max(1, icons ? w - 4 : w - 2);
+  // The border and a one-cell inset on each side. The icon is in the border, so
+  // no row of the body makes room for it (#105).
+  const contentWidth = Math.max(1, w - 4);
   const raw = custom.render(contentWidth);
   let start = 0;
   let end = raw.length;
