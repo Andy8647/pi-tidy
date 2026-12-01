@@ -4,6 +4,16 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.0] - 2026-12-01
+
+### Added
+
+**Copy a reply, or your message, in one click.** The final reply's top edge ends in a copy chip that copies the whole
+answer as the model wrote it, Markdown and all; your message's top edge has one for what you typed. Both light up under
+the pointer and show a tick after a click, like the code block and path chips. With `icons: false` the chip is the word
+`copy`, so your message now has a label in its top edge where it had none. On a reply edge too narrow for both the
+model's name and the chip, the chip is left out.
+
 ## [0.12.1] - 2026-12-01
 
 ### Fixed
