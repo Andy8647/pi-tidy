@@ -22,6 +22,7 @@ import {
   type EventBusLike,
 } from "../src/tools/background-jobs.ts";
 import { describeJob } from "../src/tools/tool-lines.ts";
+import { liveSlot } from "../src/live.ts";
 
 /** A minimal stand-in for pi's extension event bus. */
 function bus(): EventBusLike & { listeners: Map<string, Array<(data: unknown) => void>> } {
@@ -191,6 +192,21 @@ test("a job's notifications stop at ten, the oldest going first", () => {
   }
   assert.equal(job.notifications?.length, 10);
   assert.equal(job.notifications?.[0]?.text, "matched stdout: tick 2");
+});
+
+test("a notice whose job never started keeps one entry, however often it repaints", () => {
+  resetJobs();
+  connectJobs(processesBus({}));
+  // A compacted transcript kept the notice and lost the call that started its
+  // job. pi renders the notice on every frame; each frame used to add a copy.
+  const match = (line: string) => notification("p9", "log_match", { logMatch: { pattern: "tick", line } });
+  for (let frame = 0; frame < 50; frame++) noteJobMessage(match("tick 0"));
+  const pending = () => liveSlot<any>("background-jobs", undefined).get().pending.get("p9").notifications;
+  assert.equal(pending().length, 1);
+  // Distinct reports still pile up, and stop at the same ten a known job keeps.
+  for (let tick = 1; tick < 12; tick++) noteJobMessage(match(`tick ${tick}`));
+  assert.equal(pending().length, 10);
+  assert.equal(pending()[0].text, "matched stdout: tick 2");
 });
 
 test("describe: what a row says for each ending", () => {

@@ -4,6 +4,20 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.13.1] - 2026-12-01
+
+### Fixed
+
+- While the agent was working, every tool group already in the transcript was redrawn from scratch on each frame
+  instead of reusing its rows, so a long session with its runs open streamed more slowly the longer it got (#109, thanks
+  @Hellcake). On the benchmark's 1500-component transcript with every run open, a frame drops from about 25 ms to
+  1.6 ms, the same as when nothing is running.
+- A background job's notification whose job never appeared, for example because compaction dropped the call that
+  started it, added another copy of itself on every repaint (#110, thanks @Hellcake). It is kept once now, and such a
+  job keeps at most ten, like any other.
+- After compaction rebuilt the chat, tidy kept the old messages that had shown live thinking, and the tool calls grouped
+  with them, so they could never be freed (#111, thanks @Hellcake).
+
 ## [0.13.0] - 2026-12-01
 
 ### Added

@@ -374,8 +374,12 @@ const groupOfBoundary = new WeakMap<object, Group>();
 const groupOf = new WeakMap<object, Group>();
 const groupOfCarrier = new WeakMap<object, Group>();
 /** Carriers by logical message, so a new component for the same message can
- * still give its runs back when the text arrives. */
-const carrierByKey = new Map<string, { component: object; group: Group }>();
+ * still give its runs back when the text arrives. Held weakly, with the group
+ * looked up from the carrier: a chat rebuilt after compaction drops the old
+ * components, and nothing here may keep them alive. */
+const carrierByKey = new Map<string, WeakRef<object>>();
+/** The one ref each carrier is filed under. */
+const carrierRef = new WeakMap<object, WeakRef<object>>();
 /** The key is built per rendered message; keep it while the message is the same. */
 const MESSAGE_KEY = Symbol.for("pi-tidy:message-key");
 function messageKeyOf(component: any): string | undefined {
@@ -418,9 +422,10 @@ export function releaseCarrier(component: object): void {
   if (!own && carrierByKey.size === 0) return;
   const key = messageKeyOf(component as any);
   if (key) {
-    const prior = carrierByKey.get(key);
+    const prior = carrierByKey.get(key)?.deref();
     carrierByKey.delete(key);
-    if (prior && prior.component !== component) giveBack(prior.group, prior.component);
+    const priorGroup = prior && prior !== component ? groupOfCarrier.get(prior) : undefined;
+    if (prior && priorGroup) giveBack(priorGroup, prior);
   }
   if (own) {
     groupOfCarrier.delete(component);
@@ -513,14 +518,14 @@ export function carrierPlan(component: object, input: CarrierInput = {}): Carrie
     }
   }
   if (runs) noteThinking(component, runs, now);
-  if (runs && runs.length > 0) {
-    const key = messageKeyOf(component as any);
-    // Per frame this runs once per carriage message: re-storing the same
-    // component would allocate a fresh entry for nothing.
-    const prior = key === undefined ? undefined : carrierByKey.get(key);
-    if (key !== undefined && (prior?.component !== component || prior.group !== group)) {
-      carrierByKey.set(key, { component, group });
-    }
+  const key = runs && runs.length > 0 ? messageKeyOf(component as any) : undefined;
+  if (key !== undefined) {
+    // Per frame this runs once per carriage message, so it compares the ref
+    // itself: a fresh ref would re-store the same component for nothing, and
+    // `deref()` on every carrier costs a long transcript more than the check.
+    let ref = carrierRef.get(component);
+    if (!ref) carrierRef.set(component, (ref = new WeakRef(component)));
+    if (carrierByKey.get(key) !== ref) carrierByKey.set(key, ref);
   }
   // With calls already listed the runs stay rows of that list, whether the box
   // under them is open or not: opening it must not throw its thinking out of the group.

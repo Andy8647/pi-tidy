@@ -17,7 +17,7 @@ import {
   ANIMATE_MS, closeJobDetails, jobDetails, jobForTool, jobNotes, jobsForTool, noteJobMessage,
   spinnerFrame, toggleJobDetails, type JobDetails, type JobState,
 } from "./background-jobs.ts";
-import { agentRunning, optionsRevision, tidyEnabled } from "../live.ts";
+import { optionsRevision, tidyEnabled } from "../live.ts";
 import {
   hoverBand,
   hoverIsTracked,
@@ -131,10 +131,11 @@ export function renderGroupedTool(
   const headerLine = plan.header
     ? groupHeaderLine(tool, plan.header, theme, width, icons, hovered === "header", now)
     : undefined;
-  // Only a settled transcript is cached: a run in flight, a partial tool or a
-  // background job puts a clock, a spinner or a growing body on these rows.
-  const live =
-    agentRunning.get() || tool.isPartial === true || job !== undefined || jobs.length > 0 || plan.revealIn !== undefined;
+  // Only a settled call is cached: a partial tool or a background job puts a
+  // clock, a spinner or a growing body on these rows. A run in flight elsewhere
+  // does not: what it moves here (the group's live summary, a member joining or
+  // landing) arrives through the header and the column alignment, both compared below.
+  const live = tool.isPartial === true || job !== undefined || jobs.length > 0 || plan.revealIn !== undefined;
   // The body is drawn through the tool's own frame cache, so an unchanged box
   // hands back the same array: its identity says "nothing under this row moved".
   //
@@ -912,7 +913,7 @@ export function setThinkingColor(color: () => string): void {
  * streaming, and a window recomputed per paint slides one cell per token, which
  * reads as flicker. The row keeps its last string until the tick expires.
  */
-const liveRows = new Map<object, { at: number; texts: string[] }>();
+const liveRows = new WeakMap<object, { at: number; texts: string[] }>();
 
 /**
  * The preview for one live run, held steady between ticks. Text short enough to
