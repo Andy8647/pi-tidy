@@ -15,6 +15,8 @@ import { chipLabels } from "../src/turns/code-blocks.ts";
 initTheme("dark");
 /** The chip as the reply tests draw it: `icons: true` in `fixture`. */
 const CHIP = chipLabels(true);
+/** The reply's own top edge, which carries a chip of its own (its clock tells it apart). */
+const replyEdge = (line: string) => /\d\d-\d\d \d\d:\d\d/.test(line);
 const W = 100;
 const FISH = ["set -l x 1", "if test -n \"$x\"", "  echo \"hi\" # note", "end"].join("\n");
 const DIFF = ["-const a = 1;", "+const a = 2;", " const b = 3;"].join("\n");
@@ -142,10 +144,10 @@ test("the chip lights up and takes the hand while the pointer is on it", () => {
   const x = plain[y]!.indexOf(CHIP.copy);
   const move = (cx: number, cy: number) => chat.handleMouse({ type: "move", button: "none", x: cx, y: cy, screenX: cx, screenY: cy, width: W, height: plain.length, shift: false, alt: false, ctrl: false });
   move(x, y);
-  const hot = chat.render(W).find((row) => row.includes(CHIP.copy))!;
+  const hot = chat.render(W)[y]!;
   assert.ok(/\x1b\[48;/.test(hot), "the chip wears the selected background under the pointer");
   move(x, y + 1);
-  const cold = chat.render(W).find((row) => row.includes(CHIP.copy))!;
+  const cold = chat.render(W)[y]!;
   assert.ok(!/\x1b\[48;/.test(cold), "and gives it back when the pointer leaves");
   resetHover();
   disableHoverForTests();
@@ -153,7 +155,7 @@ test("the chip lights up and takes the hand while the pointer is on it", () => {
 
 test("codeBlocks off leaves pi's own fences and code rows", () => {
   const { plain } = fixture(`\`\`\`fish\n${FISH}\n\`\`\`\n`, { codeBlocks: false });
-  assert.ok(!plain.some((line) => line.includes(CHIP.copy)), plain.join("\n"));
+  assert.ok(!plain.some((line) => line.includes(CHIP.copy) && !replyEdge(line)), plain.join("\n"));
   assert.ok(plain.some((line) => line.includes("```fish")), "the fences are pi's");
   assert.ok(plain.some((line) => inner(line) === `  ${FISH.split("\n")[0]}`), "and so is the indent");
 });
@@ -320,7 +322,7 @@ function turnFixture(text: string, options: { frame?: boolean; process?: boolean
 async function clickEachChip(fx: { chat: Container; width: number; plain: string[] }, written: string[]): Promise<void> {
   written.length = 0;
   for (const [y, line] of fx.plain.entries()) {
-    if (!line.includes(CHIP.copy)) continue;
+    if (!line.includes(CHIP.copy) || replyEdge(line)) continue;
     const x = line.indexOf(CHIP.copy);
     click(fx.chat, x, y, fx.width, fx.plain.length);
     await new Promise((resolve) => setImmediate(resolve));
@@ -398,7 +400,7 @@ test("a block in a quote or a list item keeps its chip and stays off the frame",
       "Plain:", "", "```fish", FISH, "```",
     ].join("\n");
     const fx = turnFixture(`${text}\n`, { frame: true });
-    const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy));
+    const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy) && !replyEdge(line));
     assert.equal(rows.length, 3, fx.plain.join("\n"));
     await clickEachChip(fx, written);
     assert.deepEqual(written, [quoted, quoted, FISH], "each chip copies its own block, prefixes and all");

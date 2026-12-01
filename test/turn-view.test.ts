@@ -237,7 +237,7 @@ test("an open turn hangs its process on a rail, and the reply stands clear of it
   assert.ok(opened[top]!.startsWith("▾ took"), "the rail runs down from the summary's marker");
   assert.ok(opened[reply]!.startsWith("├─ "), `the rail runs into the reply's corner:\n${opened.join("\n")}`);
   assert.ok(opened.slice(reply + 1).every((line) => !line.startsWith("│ ▾")), opened.join("\n"));
-  assert.equal(opened[reply]!.length, W, "the reply keeps the full width");
+  assert.equal(visibleWidth(opened[reply]!), W, "the reply keeps the full width");
   assert.ok(opened.every((line) => visibleWidth(line) <= W), opened.join("\n"));
 
   // A click reaches the call through the rail.

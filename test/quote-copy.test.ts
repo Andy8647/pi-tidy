@@ -13,6 +13,8 @@ import { chipLabels } from "../src/turns/code-blocks.ts";
 
 initTheme("dark");
 const CHIP = chipLabels(true);
+/** The reply's own top edge, which carries a chip of its own (its clock tells it apart). */
+const replyEdge = (line: string) => /\d\d-\d\d \d\d:\d\d/.test(line);
 const W = 80;
 const user = { role: "user", content: "show me", timestamp: 1000 } as const;
 /** Two quotes, the second with no blank line between it and the text before it. */
@@ -60,7 +62,7 @@ async function clickChip(fx: ReturnType<typeof fixture>, row: number) {
 for (const style of ["rail", "frame"] as const) {
   test(`a quote's chip sits in front of its border (${style})`, () => {
     const fx = fixture(QUOTES, { style });
-    const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy));
+    const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy) && !replyEdge(line));
     assert.equal(rows.length, 2, fx.plain.join("\n"));
     for (const { line } of rows) {
       const at = line.indexOf(CHIP.copy);
@@ -78,7 +80,7 @@ for (const style of ["rail", "frame"] as const) {
     setClipboardWriter(async (text) => { written.push(text); });
     try {
       const fx = fixture(QUOTES, { style });
-      const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy));
+      const rows = fx.plain.map((line, y) => ({ line, y })).filter(({ line }) => line.includes(CHIP.copy) && !replyEdge(line));
       await clickChip(fx, rows[0]!.y);
       assert.deepEqual(written, ["> **Note:** the first\n> and its second line"], "the source, `>`s and all");
       const after = fx.chat.render(fx.width).map(visibleText);
@@ -95,7 +97,7 @@ for (const style of ["rail", "frame"] as const) {
     setClipboardWriter(async (text) => { written.push(text); });
     try {
       const fx = fixture(QUOTES, { style });
-      const y = fx.plain.findIndex((line) => line.includes(CHIP.copy));
+      const y = fx.plain.findIndex((line) => line.includes(CHIP.copy) && !replyEdge(line));
       const x = fx.plain[y]!.indexOf(CHIP.copy);
       const onText = click(fx.chat, x + 4, y, fx.width, fx.plain.length);
       await new Promise((resolve) => setImmediate(resolve));
@@ -143,7 +145,7 @@ test("a quote on an open run's rail keeps its chip, one cell past the line", asy
     let rows: readonly string[] = [];
     for (let pass = 0; pass < 3; pass++) rows = chat.render(W);
     const plain = rows.map(visibleText);
-    const y = plain.findIndex((line) => line.includes(CHIP.copy));
+    const y = plain.findIndex((line) => line.includes(CHIP.copy) && !replyEdge(line));
     assert.ok(y >= 0, plain.join("\n"));
     assert.ok(plain[y]!.startsWith("│"), "the open run's line is still in front of the reply");
     const x = plain[y]!.indexOf(CHIP.copy);
@@ -175,10 +177,10 @@ test("the quote's chip lights up under the pointer", () => {
   resetHover();
   try {
     const fx = fixture(QUOTES, { style: "rail" });
-    const y = fx.plain.findIndex((line) => line.includes(CHIP.copy));
+    const y = fx.plain.findIndex((line) => line.includes(CHIP.copy) && !replyEdge(line));
     const x = fx.plain[y]!.indexOf(CHIP.copy);
     const move = (cx: number, cy: number) => fx.chat.handleMouse({ type: "move", button: "none", x: cx, y: cy, screenX: cx, screenY: cy, width: W, height: fx.plain.length, shift: false, alt: false, ctrl: false });
-    const lit = () => fx.chat.render(W).some((row) => row.includes(CHIP.copy) && /\x1b\[48;/.test(row));
+    const lit = () => /\x1b\[48;/.test(fx.chat.render(W)[y]!);
     move(x, y);
     assert.ok(lit(), "the chip wears the selected background");
     move(x, y + 1);

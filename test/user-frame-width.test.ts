@@ -10,6 +10,7 @@ import { test } from "node:test";
 import { initTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { visibleText } from "../src/draw/frame-draw.ts";
+import { chipLabels } from "../src/turns/code-blocks.ts";
 import { patchContainerBoxes } from "../src/messages/message-frame.ts";
 
 initTheme("dark");
@@ -33,7 +34,7 @@ test("a fraction of the width wraps the text earlier and the frame hugs it", () 
   assert.ok(frameWidth(capped) <= 53, `0.5 of 100 leaves 50 columns of text plus the border: ${frameWidth(capped)}`);
   assert.ok(capped.length > full.length, "the text wrapped into more rows");
   assert.ok(visibleWidth(capped[0]!.trimStart()) === frameWidth(capped), "the top border is the widest row");
-  assert.match(capped[0]!, /^ +╭─+ \u{f007} ─╮$/u);
+  assert.match(capped[0]!, new RegExp(`^ +╭─+ \u{f007} ${chipLabels(true).copy} ─╮$`, "u"));
   // Right alignment still ends every row at the terminal's edge.
   assert.ok(capped.every((line) => visibleWidth(line) === 100));
 });
@@ -46,7 +47,7 @@ test("a column cap keeps CJK text whole", () => {
   assert.ok(frameWidth(plain) <= 33, `30 columns of text plus the border: ${frameWidth(plain)}`);
   for (const line of plain) assert.ok(visibleWidth(line) <= 100, "no row overflows the terminal");
   // Every character survived: a split double-width cell loses or garbles one.
-  assert.equal(plain.join("").replace(/[│╭╮╰╯─\s]/gu, ""), text);
+  assert.equal(plain.slice(1).join("").replace(/[│╭╮╰╯─\s]/gu, ""), text);
 });
 
 test("a cap wider than the terminal changes nothing", () => {

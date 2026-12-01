@@ -4,6 +4,9 @@ import { initTheme, UserMessageComponent } from "@earendil-works/pi-coding-agent
 import { visibleWidth } from "@earendil-works/pi-tui";
 import { patchContainerBoxes } from "../src/messages/message-frame.ts";
 import { visibleText } from "../src/draw/frame-draw.ts";
+import { chipLabels } from "../src/turns/code-blocks.ts";
+
+const CHIP = chipLabels(true).copy;
 
 initTheme("dark");
 const colors = { user: "toolTitle", custom: "warning" };
@@ -14,7 +17,7 @@ test("right-aligned user frame and icon end at the right edge", () => {
   const lines = new UserMessageComponent("hello there").render(60);
   const plain = lines.map(visibleText);
   assert.ok(plain.every((line) => visibleWidth(line) === 60));
-  assert.match(plain[0], /^ +╭─+ \u{f007} ─╮$/u);
+  assert.match(plain[0], new RegExp(`^ +╭─+ \u{f007} ${CHIP} ─╮$`, "u"));
   assert.match(plain[1], /^ +│ hello there │$/);
   assert.ok(lines[0].startsWith("\x1b]133;A\x07"));
   assert.ok(lines.at(-1)!.startsWith("\x1b]133;B\x07\x1b]133;C\x07"));
@@ -41,7 +44,9 @@ test("right alignment preserves narrow, wide-character and multiline content", (
     const left = message.render(width).map(visibleText);
     patchContainerBoxes(colors, { ...options, icons: false, userAlign: "right" });
     const right = message.render(width).map(visibleText);
-    assert.deepEqual(right.map((line) => line.trimStart()), left.map((line) => line.trimStart()));
+    // The top edge's label (the chip) moves with the alignment; the text does not change.
+    assert.deepEqual(right.slice(1).map((line) => line.trimStart()), left.slice(1).map((line) => line.trimStart()));
+    assert.equal(visibleWidth(right[0]!.trimStart()), visibleWidth(left[0]!.trimStart()));
     assert.ok(right.every((line) => visibleWidth(line) === width));
   }
 });

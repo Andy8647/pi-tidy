@@ -19,6 +19,7 @@ const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 
 const { patchContainerBoxes, patchMessageBoxes } = await import("../src/frame.ts");
 const { USER_MESSAGE_TIME } = await import("../src/messages/user-message.ts");
+const { chipLabels } = await import("../src/turns/code-blocks.ts");
 const {
   BranchSummaryMessageComponent,
   CompactionSummaryMessageComponent,
@@ -171,16 +172,17 @@ test("a framed user message hugs its text and carries the user icon in its top b
     // No blank row above the frame: pi puts a `Spacer(1)` in front of a user
     // message already, and a second one read as a stray gap (issue #29).
     const short = new UserMessageComponent("hi" as never).render(60).map(plain);
-    assert.deepEqual(short, ["╭────╮", "│ hi │", "╰────╯"]);
+    // The chip copies what you typed; with icons off it is the word.
+    assert.deepEqual(short, ["╭─ copy ─────╮", "│ hi         │", "╰────────────╯"]);
 
     // With icons the icon sits in the top border, not on the text's row, and
     // the box is never narrower than it needs.
     patchContainerBoxes(COLORS, { icons: true, includeUser: true });
     const iconedShort = new UserMessageComponent("hi" as never).render(60).map(plain);
     // Wider than its label, so the top border stays a border (#49).
-    assert.deepEqual(iconedShort, ["╭─ \u{f007} ─────╮", "│ hi      │", "╰─────────╯"]);
+    assert.deepEqual(iconedShort, [`╭─ \u{f007} ${chipLabels(true).copy} ─────╮`, "│ hi        │", "╰───────────╯"]);
     const iconed = new UserMessageComponent("hello there" as never).render(60).map(plain);
-    assert.deepEqual(iconed, ["╭─ \u{f007} ─────────╮", "│ hello there │", "╰─────────────╯"]);
+    assert.deepEqual(iconed, [`╭─ \u{f007} ${chipLabels(true).copy} ───────╮`, "│ hello there │", "╰─────────────╯"]);
     patchContainerBoxes(COLORS, { icons: false, includeUser: true });
 
     // A long one wraps, and the frame hugs the widest wrapped row, never past 60.

@@ -1,8 +1,9 @@
 import { Box, Container, Markdown, MouseRegion, Text, sliceByColumn, visibleWidth, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { clipToWidth, formatMessageTime, italicDim, labeledTopBorder, messageHeader, sameLines, visibleText } from "../draw/frame-draw.ts";
 import { toolKindIcon } from "../draw/icons.ts";
+import { chipMouse, measureChip, paintChip, type ChipState } from "../draw/copy-chip.ts";
 import { canCopyText, copyText } from "../clipboard.ts";
-import { COPIED_MS, chipLabels, quoteChip, repaintChip, ruleCodeToken, ruleRows, RULE_GLYPH, spliceQuoteChips, type ChipSpan, type CodeBlock, type CodeBlockOptions, type CodeBlocks, type QuoteChip } from "./code-blocks.ts";
+import { COPIED_MS, chipLabels, chipWord, quoteChip, repaintChip, ruleCodeToken, ruleRows, RULE_GLYPH, spliceQuoteChips, type ChipSpan, type CodeBlock, type CodeBlockOptions, type CodeBlocks, type QuoteChip } from "./code-blocks.ts";
 import { paint } from "../draw/paint.ts";
 import { FRAME_PADDING_Y, GAP_PART, GAP_RUN } from "../draw/rhythm.ts";
 import { optionsRevision, tidyEnabled } from "../live.ts";
@@ -22,6 +23,8 @@ const MOUSE = Symbol.for("pi-tidy:turn-mouse");
 const BASE_MOUSE = Symbol.for("pi-tidy:turn-base-mouse");
 const HOVER = Symbol.for("pi-tidy:turn-hover");
 const CACHE = Symbol.for("pi-tidy:turn-cache");
+/** The final reply's copy chip, in its top edge. */
+const REPLY_CHIP = Symbol.for("pi-tidy:reply-chip");
 // Nerd Fonts glyphnames.json: cod-openai, cod-claude, md-google; deepseek has no brand
 // glyph in Nerd Fonts, so it gets md-dolphin, the nearest to its whale. Not the whale
 // emoji: a colour picture two cells wide was the loudest thing on a quiet screen. All
@@ -312,6 +315,11 @@ function installMouse(component: any): void {
   const wrapped = function (this: any, event: TuiMouseEvent) {
     const layout = this[LAYOUT];
     if (!layout || !tidyEnabled.get()) return previous?.call(this, event);
+    const replyChip: ChipState | undefined = this[REPLY_CHIP];
+    if (layout.replyChip !== undefined && replyChip) {
+      const chip = chipMouse(this, replyChip, event);
+      if (chip) return chip;
+    }
     // The chip is the one place a click means something narrower than a row, so the
     // pointer gets the hand and the light for it while it is over those four cells.
     const code: CodeBlocks | undefined = this[CODE];
@@ -496,6 +504,27 @@ function saysSomething(message: any): boolean {
   return Array.isArray(message?.content) && message.content.some((block: any) => block?.type === "text" && typeof block.text === "string" && block.text.trim() !== "");
 }
 
+/** The reply as the model wrote it: its text blocks, Markdown and all. */
+function replyMarkdown(message: any): string {
+  if (!Array.isArray(message?.content)) return "";
+  return message.content
+    .filter((block: any) => block?.type === "text" && typeof block.text === "string")
+    .map((block: any) => block.text)
+    .join("\n\n")
+    .trim();
+}
+
+/** The reply's chip, found on the rows this frame shows and lit for the pointer or a copy. */
+function finishReplyChip(component: any, rows: readonly string[], layout: { replyChip?: number }, text: string, icons: boolean, theme: ThemeLike): readonly string[] {
+  if (layout.replyChip === undefined) {
+    component[REPLY_CHIP] = undefined;
+    return rows;
+  }
+  const state: ChipState = (component[REPLY_CHIP] ??= {});
+  measureChip(state, rows, layout.replyChip, icons, text);
+  return paintChip(component, state, rows, theme, icons);
+}
+
 /** Decorate the existing message view, never a second markdown renderer. */
 export function presentTurn(component: any, width: number, draw: (width: number, hideThinking?: boolean) => readonly string[]): readonly string[] {
   component[LAYOUT] = undefined;
@@ -594,14 +623,21 @@ export function presentTurn(component: any, width: number, draw: (width: number,
     : undefined;
   // The border needs `╭─ ` and ` ─╮` around the label; a longer model id
   // (one with its release date in it) has to lose cells, not the whole row.
-  const label = replyHeader ? clipToWidth(replyHeader.label, Math.max(1, width - 6), "…") : "";
+  // The reply's own chip ends its label: one click for the whole answer as Markdown.
+  // The model's name comes first: on an edge too narrow for both, the chip goes.
+  const replyText = framed ? replyMarkdown(component.lastMessage) : "";
+  const chipLabel = chipLabels(options.icons).copy;
+  const chip = replyHeader && replyText && canCopyText() && visibleWidth(replyHeader.label) + 1 + visibleWidth(chipLabel) <= width - 6
+    ? chipWord(theme, chipLabel, false)
+    : "";
+  const label = replyHeader ? `${clipToWidth(replyHeader.label, Math.max(1, width - 6), "…")}${chip ? ` ${chip}` : ""}` : "";
   const lead = replyHeader?.lead ?? 1;
   const cache = component[CACHE];
   const revision = optionsRevision();
   if (cache && cache.turn === turn && cache.width === width && cache.line === line && cache.label === label && cache.lead === lead && cache.color === color && cache.revision === revision && cache.framed === framed && cache.railOpen === railOpen && cache.runGap === runGap && cache.stepGap === stepGap && sameLines(cache.body, body)) {
     component[LAYOUT] = cache.layout;
     installMouse(component);
-    return cache.out;
+    return finishReplyChip(component, cache.out, cache.layout, replyText, options.icons, theme);
   }
   // A click on the chip copies the block it labels; every other click keeps going
   // to pi's own selection, because the chip is chrome the block's text never had.
@@ -663,9 +699,11 @@ export function presentTurn(component: any, width: number, draw: (width: number,
   const chipShift = framed ? 1 + (frame ? 0 : RAIL_CHIP_SHIFT) : 0;
   const padding = framed && frame ? FRAME_PADDING_Y : 0;
   const bodyTop = runGap + (header ? 1 : 0) + stepGap + (framed ? 1 : 0) + padding;
-  const layout = { view, header, headerRow: runGap, spans, bodyTop, chipShift };
+  // The reply's top edge: the row under the gaps and the summary above it.
+  const replyChip = chip ? runGap + (header ? 1 : 0) + stepGap : undefined;
+  const layout = { view, header, headerRow: runGap, spans, bodyTop, chipShift, replyChip };
   component[LAYOUT] = layout;
   component[CACHE] = { turn, width, line, label, lead, color, revision, framed, railOpen, runGap, stepGap, body, out, layout };
   installMouse(component);
-  return out;
+  return finishReplyChip(component, out, layout, replyText, options.icons, theme);
 }

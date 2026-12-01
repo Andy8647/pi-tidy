@@ -36,6 +36,9 @@ import { noticeBodyText, noticeLabel, noticeText, type NoticeLabel } from "./ext
 import { takeClaim } from "../turns/delegate-notices.ts";
 import { getTheme, type ThemeLike } from "../theme-access.ts";
 import { installUserMessageTimes, USER_MESSAGE_TIME } from "./user-message.ts";
+import { canCopyText } from "../clipboard.ts";
+import { chipMouse, measureChip, paintChip, type ChipState } from "../draw/copy-chip.ts";
+import { chipLabels, chipWord } from "../turns/code-blocks.ts";
 
 // ═══════════════════════════════════════════════════════════════════════════
 // Message boxes (compaction / branch summary)
@@ -165,6 +168,21 @@ interface ContainerBoxInternals {
   /** A notice Tidy drew itself: the rows a click on it may land on. */
   __noticeFrame?: { rows: number };
   __msgFrameCache?: { width: number; sample: string; revision: number; labelMinute: number; labelTime: number | undefined; lines: string[]; out: string[] };
+  /** Your message's copy chip, in its top edge. */
+  __userChip?: ChipState;
+  /** What you typed: UserMessageComponent's own field. */
+  text?: string;
+}
+
+/**
+ * Your message's chip, found on the rows it displays and lit for the pointer or a copy.
+ * The cache keeps the edge at rest; this runs on every frame, cached or not.
+ */
+function finishUserChip(box: ContainerBoxInternals, rows: string[], icons: boolean, theme: ThemeLike): string[] {
+  if (!canCopyText()) return rows;
+  const state = (box.__userChip ??= {});
+  measureChip(state, rows, 0, icons, box.text ?? "");
+  return paintChip(box, state, rows, theme, icons) as string[];
 }
 
 interface CustomRender {
@@ -459,9 +477,9 @@ export function patchContainerBoxes(
           cache.labelTime === userTime &&
           sameLines(cache.lines, content)
         )
-          return cache.out;
+          return isUserMessage ? finishUserChip(this, cache.out, icons, theme) : cache.out;
 
-        const header = isUserMessage && icons
+        let header = isUserMessage && icons
           ? messageHeader(
               theme,
               borderColor,
@@ -471,6 +489,11 @@ export function patchContainerBoxes(
               w,
             )
           : undefined;
+
+        // A chip at the end of your message's label copies what you typed. With
+        // icons off there is no label but the chip, which reads `copy`.
+        const chip = isUserMessage && canCopyText() ? chipWord(theme, chipLabels(icons).copy, false) : "";
+        if (chip) header = header ? { ...header, label: `${header.label} ${chip}` } : { label: chip, lead: 1 };
 
         // A leading blank row separates the box from the transcript above it.
         // Custom messages need it: pi adds no spacer of its own there. A user
@@ -496,7 +519,7 @@ export function patchContainerBoxes(
           out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
         }
         this.__msgFrameCache = { width: w, sample, revision, labelMinute, labelTime: userTime, lines: content, out };
-        return out;
+        return isUserMessage ? finishUserChip(this, out, icons, theme) : out;
       } catch {
         this.__customFrame = undefined;
         return originalRender.call(this, width);
@@ -511,6 +534,10 @@ export function patchContainerBoxes(
     (proto as unknown as Record<string, unknown>).handleMouse = function (this: ContainerBoxInternals, event: any) {
       const live = containerOptions.get();
       if (!framing(live, isUserMessage) || !tidyEnabled.get()) return inheritedMouse?.call(this, event);
+      if (isUserMessage && this.__userChip) {
+        const chip = chipMouse(this, this.__userChip, event);
+        if (chip) return chip;
+      }
       // A notice Tidy drew has no component under the pointer: the whole frame
       // is the switch, and the rows are its own.
       const notice = this.__noticeFrame;
