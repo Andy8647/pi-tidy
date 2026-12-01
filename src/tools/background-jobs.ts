@@ -10,6 +10,11 @@
  * provider's protocol stops matching (renamed fields, different events) it
  * simply finds no jobs, and rows render the way they did before.
  *
+ * Any other extension can hand its jobs over without code here: a start
+ * result lists them in `details.backgroundJobs`, a custom message reports on
+ * them in `details.backgroundJob` (see `extensionJobsProvider`). Those jobs are
+ * keyed by `source` + `id`, so two extensions' ids never meet.
+ *
  * State is derived, not persisted: a job is seeded from its start call's
  * result, corrected by the extension's live answer, and — when a session is
  * reloaded — rebuilt from the notification messages the extension persisted.
@@ -22,6 +27,8 @@ export type JobStatus = "running" | "done" | "failed" | "killed" | "gone";
 
 export interface JobState {
   id: string;
+  /** The extension that runs it; absent for pi-processes. Part of the job's key. */
+  source?: string;
   name: string;
   status: JobStatus;
   /** Epoch ms. */
@@ -33,6 +40,9 @@ export interface JobState {
   note?: string;
   /** What the job reported, oldest first: the rows under its own row. */
   notifications?: JobNotification[];
+  /** Known from the start result when no extension answers lookups. */
+  command?: string;
+  cwd?: string;
 }
 
 /** One thing a job told the session about itself — a matched log line, today. */
@@ -48,6 +58,8 @@ export interface JobDetails {
   cwd?: string;
   /** Undefined means unavailable; an empty array means no output yet. */
   logs?: Array<{ type: "stdout" | "stderr"; text: string }>;
+  /** What the job's own messages said, for a job without logs to read. */
+  reports?: string[];
 }
 
 export interface EventBusLike {
@@ -65,16 +77,26 @@ export interface ToolSnapshot {
 
 export interface MessageSnapshot {
   customType?: unknown;
+  content?: unknown;
   details?: unknown;
 }
 
+/** What one message says about one job. */
+export interface JobHit {
+  id: string;
+  source?: string;
+  patch: Partial<JobState>;
+  /** The report's `line` before `plainLine` cut it, to match it against the message's own text. */
+  line?: string;
+}
+
 export interface JobProvider {
-  /** The job a finished call started, as of its result. */
-  fromToolResult(tool: ToolSnapshot): JobState | undefined;
+  /** The job(s) a finished call started, as of its result. */
+  fromToolResult(tool: ToolSnapshot): JobState | JobState[] | undefined;
   /** Ask the extension for the job's live state; `null` = it doesn't know it. */
   lookup(events: EventBusLike, id: string): Partial<JobState> | null | undefined;
-  /** A message reporting on a job: which one, and what it says. */
-  fromMessage(message: MessageSnapshot): { id: string; patch: Partial<JobState> } | undefined;
+  /** A message reporting on jobs: which ones, and what it says about each. */
+  fromMessage(message: MessageSnapshot): JobHit | JobHit[] | undefined;
   /** Live updates. Returns the unsubscribe. */
   subscribe(events: EventBusLike, update: (id: string, patch: Partial<JobState>) => void): () => void;
 }
@@ -100,18 +122,27 @@ interface ProcessInfoLike {
 
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined);
 const str = (value: unknown) => (typeof value === "string" && value ? value : undefined);
+/**
+ * A job's source or id: a non-empty string without the separator `jobKey`
+ * puts between them, so no two jobs can share a key.
+ */
+const part = (value: unknown) => (str(value)?.includes("\u0000") ? undefined : str(value));
 
 /**
  * A raw log line on its way into a row. Matched text is whatever the process
  * printed, so it can carry colours and control sequences a terminal obeys.
  */
 function plainLine(value: string): string {
+  return fullLine(value).slice(0, 120);
+}
+
+/** `plainLine` before its length cap. */
+function fullLine(value: string): string {
   return value
     .replace(/\x1b(?:\[[0-9;:?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?)/g, "")
     .replace(/[\x00-\x08\x0b-\x1f\x7f]/g, " ")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 120);
+    .trim();
 }
 
 /** pi-processes' `ProcessInfo` → our state. */
@@ -146,7 +177,7 @@ function fromProcessNotification(details: unknown): { id: string; patch: Partial
     signal?: { name?: unknown } | null;
     logMatch?: { pattern?: unknown; line?: unknown; stream?: unknown };
   };
-  const id = str(d?.processId);
+  const id = part(d?.processId);
   if (!id) return undefined;
   const endTime = num(d.timestamp);
   switch (d.kind) {
@@ -173,12 +204,13 @@ function fromProcessNotification(details: unknown): { id: string; patch: Partial
   }
 }
 
-export const piProcessesProvider: JobProvider = {
+/** One job per start: its methods return a job, never a list. */
+export const piProcessesProvider = {
   fromToolResult(tool) {
     if (tool.toolName !== "process" || tool.isPartial || tool.result?.isError) return undefined;
     if ((tool.args as { action?: unknown } | undefined)?.action !== "start") return undefined;
     const process = (tool.result?.details as { process?: ProcessInfoLike } | undefined)?.process;
-    const id = str(process?.id);
+    const id = part(process?.id);
     if (!process || !id) return undefined;
     return { id, name: str(process.name) ?? id, status: "running", ...fromProcessInfo(process) };
   },
@@ -199,7 +231,7 @@ export const piProcessesProvider: JobProvider = {
   subscribe(events, update) {
     const off = [
       events.on("processes:ended", (info) => {
-        const id = str((info as ProcessInfoLike)?.id);
+        const id = part((info as ProcessInfoLike)?.id);
         if (id) update(id, fromProcessInfo(info as ProcessInfoLike));
       }),
       events.on("processes:notification", (payload) => {
@@ -211,7 +243,109 @@ export const piProcessesProvider: JobProvider = {
       for (const dispose of off) dispose();
     };
   },
+} satisfies JobProvider;
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Any extension: jobs described by the transcript itself
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A job's key: pi-processes ids as they are, anyone else's under its source. */
+export function jobKey(job: { id: string; source?: string }): string {
+  return job.source === undefined ? job.id : `${job.source}\u0000${job.id}`;
+}
+
+const STATUSES: readonly JobStatus[] = ["running", "done", "failed", "killed", "gone"];
+
+/**
+ * `details.backgroundJobs` on a start result:
+ * `[{ source, id, name?, startTime?, command?, cwd? }]`. `source` is the
+ * extension's name, so its ids cannot collide with another's.
+ */
+function fromStartEntry(entry: unknown): JobState | undefined {
+  const e = entry as { source?: unknown; id?: unknown; name?: unknown; startTime?: unknown; command?: unknown; cwd?: unknown } | null;
+  const source = part(e?.source);
+  const id = part(e?.id);
+  if (!e || !source || !id) return undefined;
+  return {
+    source,
+    id,
+    name: plainLine(str(e.name) ?? id) || id,
+    status: "running",
+    startTime: num(e.startTime),
+    command: str(e.command),
+    cwd: str(e.cwd),
+  };
+}
+
+/**
+ * `details.backgroundJob` on a custom message, one report or a list of them:
+ * `{ source, id, status?, exitCode?, signal?, endTime?, note?, line?, at? }`.
+ * `note` goes on the job's row, `line` on a row of its own under it.
+ */
+function fromReportEntry(entry: unknown): JobHit | undefined {
+  const e = entry as {
+    source?: unknown; id?: unknown; status?: unknown; exitCode?: unknown; signal?: unknown;
+    endTime?: unknown; note?: unknown; line?: unknown; at?: unknown;
+  } | null;
+  const source = part(e?.source);
+  const id = part(e?.id);
+  if (!e || !source || !id) return undefined;
+  const patch: Partial<JobState> = {};
+  if (STATUSES.includes(e.status as JobStatus)) patch.status = e.status as JobStatus;
+  if (e.exitCode === null || num(e.exitCode) !== undefined) patch.exitCode = e.exitCode as number | null;
+  const signal = plainLine(str(e.signal) ?? "");
+  if (signal) patch.signal = signal;
+  patch.endTime = num(e.endTime);
+  const note = plainLine(str(e.note) ?? "");
+  if (note) patch.note = note;
+  const line = fullLine(str(e.line) ?? "");
+  if (line) patch.notifications = [{ text: plainLine(line), at: num(e.at) }];
+  return { source, id, patch, line: line || undefined };
+}
+
+export const extensionJobsProvider: JobProvider = {
+  fromToolResult(tool) {
+    if (tool.isPartial) return undefined;
+    const raw = (tool.result?.details as { backgroundJobs?: unknown } | undefined)?.backgroundJobs;
+    if (!Array.isArray(raw)) return undefined;
+    const jobs = raw.map(fromStartEntry).filter((job): job is JobState => job !== undefined);
+    return jobs.length ? jobs : undefined;
+  },
+  // The transcript is the whole state: no lookups and no live events.
+  lookup: () => undefined,
+  fromMessage(message) {
+    // pi-processes' own notifications are its provider's: one message, one
+    // provider, so a block never waits on two kinds of row.
+    if (message.customType === PROCESS_NOTIFICATION) return undefined;
+    const raw = (message.details as { backgroundJob?: unknown } | undefined)?.backgroundJob;
+    const hits = (Array.isArray(raw) ? raw : [raw]).map(fromReportEntry).filter((hit): hit is JobHit => hit !== undefined);
+    return hits.length ? hits : undefined;
+  },
+  subscribe: () => () => {},
 };
+
+const asList = <T>(value: T | T[] | undefined): T[] => (value === undefined ? [] : Array.isArray(value) ? value : [value]);
+
+function providerFor(job: { source?: string }): JobProvider {
+  return job.source === undefined ? piProcessesProvider : extensionJobsProvider;
+}
+
+/** A message's text, kept for the details of a job whose message is not drawn. */
+/** Whether a message's content is text a job's row can show again in full. */
+function textOnly(content: unknown): boolean {
+  if (content === undefined || typeof content === "string") return true;
+  return Array.isArray(content) && content.every((part) => part?.type === "text");
+}
+
+function messageText(content: unknown): string | undefined {
+  if (typeof content === "string") return content || undefined;
+  if (!Array.isArray(content)) return undefined;
+  const text = content
+    .map((part) => (part && part.type === "text" && typeof part.text === "string" ? part.text : ""))
+    .filter(Boolean)
+    .join("\n");
+  return text || undefined;
+}
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Store
@@ -220,6 +354,9 @@ export const piProcessesProvider: JobProvider = {
 /**
  * Global so a `/reload` shares it: the patches installed by the first load
  * read it, the reloaded module's event subscription writes it.
+ *
+ * Every map is keyed by `jobKey`, so a pi-processes id and another
+ * extension's id never share an entry.
  */
 interface Store {
   providers: JobProvider[];
@@ -235,20 +372,34 @@ interface Store {
   pending: Map<string, Partial<JobState>>;
   /** Presence means expanded; undefined means its cached snapshot is dirty. */
   details: Map<string, JobDetails | undefined>;
+  /** Job → each message that reported on it, in transcript order. */
+  reports: Map<string, Map<object, Report>>;
+  /** Jobs a drawn message named before they had a row. */
+  unrowed: Set<string>;
   events?: EventBusLike;
   ui?: { requestRender?(): void };
   unsubscribe?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  /** The delay `timer` was set with: a job that needs a sooner tick replaces it. */
+  timerDelay?: number;
   options: { enabled: boolean; hideNotifications: boolean };
 }
 
+/** A report message: its text, and whether its block has been hidden in favour of the job's row. */
+interface Report {
+  text: string;
+  folded: boolean;
+}
+
 const store = liveSlot<Store | undefined>("background-jobs", undefined);
+
+const PROVIDERS = (): JobProvider[] => [piProcessesProvider, extensionJobsProvider];
 
 function jobsStore(): Store {
   let s = store.get();
   if (!s) {
     s = {
-      providers: [piProcessesProvider],
+      providers: PROVIDERS(),
       jobs: new Map(),
       rows: new Set(),
       callJobs: new Map(),
@@ -256,6 +407,8 @@ function jobsStore(): Store {
       nested: new Map(),
       pending: new Map(),
       details: new Map(),
+      reports: new Map(),
+      unrowed: new Set(),
       options: { enabled: true, hideNotifications: true },
     };
     store.set(s);
@@ -266,6 +419,10 @@ function jobsStore(): Store {
   s.pending ??= new Map();
   s.details ??= new Map();
   s.callJobs ??= new Map();
+  s.reports ??= new Map();
+  s.unrowed ??= new Set();
+  // A store an earlier version made keeps its providers: the render patches
+  // that version installed read them, and expect one job per result and message.
   return s;
 }
 
@@ -295,18 +452,29 @@ function addNotes(list: JobNotification[], incoming: readonly JobNotification[])
   return added;
 }
 
-/** Ended states never go back to running; "gone" yields to a real answer. */
-function apply(s: Store, id: string, patch: Partial<JobState>): boolean {
-  const job = s.jobs.get(id);
+/**
+ * Whether a report's status is refused: ended states never go back to running,
+ * and "gone" yields to done, failed or killed. A refused status takes its exit
+ * details with it, so a row never shows one ending with another's exit code.
+ */
+function refuses(was: JobStatus | undefined, next: JobStatus | undefined): boolean {
+  if (was === undefined || next === undefined || next === was) return false;
+  return next === "running" ? was !== "running" : was !== "running" && was !== "gone";
+}
+
+function withoutEnding(patch: Partial<JobState>): Partial<JobState> {
+  const { status: _status, exitCode: _exitCode, signal: _signal, endTime: _endTime, ...rest } = patch;
+  return rest;
+}
+
+function apply(s: Store, key: string, patch: Partial<JobState>): boolean {
+  const job = s.jobs.get(key);
   if (!job) return false;
-  if (patch.status === "running" && job.status !== "running") patch = { ...patch, status: job.status };
-  if (job.status !== "running" && job.status !== "gone" && patch.status && patch.status !== job.status) {
-    patch = { ...patch, status: job.status };
-  }
+  if (refuses(job.status, patch.status)) patch = withoutEnding(patch);
   let changed = false;
-  for (const [key, value] of Object.entries(patch) as Array<[keyof JobState, unknown]>) {
-    if (value === undefined || key === "notifications" || job[key] === value) continue;
-    (job as unknown as Record<string, unknown>)[key] = value;
+  for (const [field, value] of Object.entries(patch) as Array<[keyof JobState, unknown]>) {
+    if (value === undefined || field === "notifications" || job[field] === value) continue;
+    (job as unknown as Record<string, unknown>)[field] = value;
     changed = true;
   }
   if (patch.notifications?.length && addNotes((job.notifications ??= []), patch.notifications)) changed = true;
@@ -318,18 +486,33 @@ function apply(s: Store, id: string, patch: Partial<JobState>): boolean {
  * A job that never shows up (its start compacted away) keeps its patch for the
  * session, and the message that made it renders on every frame.
  */
-function mergePending(s: Store, id: string, patch: Partial<JobState>): void {
-  const previous = s.pending.get(id);
-  const notifications = [...(previous?.notifications ?? [])];
+function mergePending(s: Store, key: string, patch: Partial<JobState>, source: string | undefined): void {
+  const previous = s.pending.get(key) ?? {};
+  const notifications = [...(previous.notifications ?? [])];
   addNotes(notifications, patch.notifications ?? []);
-  s.pending.set(id, { ...previous, ...patch, ...(notifications.length ? { notifications } : {}) });
+  const notes = notifications.length ? { notifications } : {};
+  // A pi-processes job is corrected by its live lookup first, then by this
+  // patch as main merges it: the latest notification wins, unset fields too.
+  if (source === undefined) {
+    s.pending.set(key, { ...previous, ...patch, ...notes });
+    return;
+  }
+  // Another extension's job has no lookup, so its early reports follow the
+  // same transitions as `apply` and end where late ones would.
+  const next: Partial<JobState> = { ...previous };
+  if (refuses(previous.status, patch.status)) patch = withoutEnding(patch);
+  for (const [field, value] of Object.entries(patch) as Array<[keyof JobState, unknown]>) {
+    if (value === undefined || field === "notifications") continue;
+    (next as Record<string, unknown>)[field] = value;
+  }
+  s.pending.set(key, { ...next, ...notes });
 }
 
 /** Which call started a job: a turn's summary counts what its calls' jobs said. */
-function linkCall(s: Store, toolCallId: string | undefined, jobId: string): void {
+function linkCall(s: Store, toolCallId: string | undefined, key: string): void {
   if (!toolCallId) return;
-  const ids = s.callJobs.get(toolCallId) ?? [];
-  if (!ids.includes(jobId)) s.callJobs.set(toolCallId, [...ids, jobId]);
+  const keys = s.callJobs.get(toolCallId) ?? [];
+  if (!keys.includes(key)) s.callJobs.set(toolCallId, [...keys, key]);
 }
 
 function repaint(s: Store): void {
@@ -343,22 +526,26 @@ export function connectJobs(events: EventBusLike | undefined): void {
   s.unsubscribe = undefined;
   s.events = events;
   if (!events) return;
+  // Live updates name pi-processes ids, whose key is the id itself.
   const disposers = s.providers.map((provider) =>
-    provider.subscribe(events, (id, patch) => {
+    provider.subscribe(events, (raw, patch) => {
+      // A provider kept from an older load may not check ids itself.
+      const id = part(raw);
+      if (!id) return;
       const inspecting = invalidateJobDetails(s, id);
-      if (!s.jobs.has(id)) mergePending(s, id, patch);
+      if (!s.jobs.has(id)) mergePending(s, id, patch, undefined);
       const changed = apply(s, id, patch);
       if (changed || inspecting) repaint(s);
     }),
   );
   disposers.push(
     events.on("processes:output_changed", (payload) => {
-      const id = str((payload as { id?: unknown })?.id);
+      const id = part((payload as { id?: unknown })?.id);
       if (id && invalidateJobDetails(s, id)) repaint(s);
     }),
     events.on("processes:changed", (payload) => {
       if ((payload as { reason?: unknown })?.reason !== "cleared") return;
-      for (const id of s.details.keys()) invalidateJobDetails(s, id);
+      for (const key of s.details.keys()) invalidateJobDetails(s, key);
       if (s.details.size) repaint(s);
     }),
   );
@@ -367,34 +554,61 @@ export function connectJobs(events: EventBusLike | undefined): void {
   };
 }
 
-function invalidateJobDetails(s: Store, id: string): boolean {
-  if (!s.details.has(id)) return false;
-  s.details.set(id, undefined);
+function invalidateJobDetails(s: Store, key: string): boolean {
+  if (!s.details.has(key)) return false;
+  s.details.set(key, undefined);
   return true;
 }
 
-export function toggleJobDetails(id: string): void {
+/** `key` is the job's `jobKey`. */
+export function toggleJobDetails(key: string): void {
   const s = jobsStore();
-  if (s.details.has(id)) s.details.delete(id);
-  else s.details.set(id, undefined);
+  if (s.details.has(key)) s.details.delete(key);
+  else s.details.set(key, undefined);
 }
 
-export function closeJobDetails(ids: Iterable<string>): void {
+export function closeJobDetails(keys: Iterable<string>): void {
   const s = jobsStore();
-  for (const id of ids) s.details.delete(id);
+  for (const key of keys) s.details.delete(key);
+}
+
+/**
+ * What a job's own messages said, in full: all there is to read about an
+ * extension's job, and those messages are no longer drawn.
+ */
+function reportLines(s: Store, key: string): string[] {
+  if (!s.options.hideNotifications) return [];
+  // A message still drawn as its own block is not repeated here.
+  return [...(s.reports.get(key)?.values() ?? [])]
+    .filter((report) => report.folded && report.text)
+    .flatMap((report) => report.text.split("\n"));
+}
+
+/**
+ * The reports an opened call shows under its body. None while
+ * `hideJobNotifications` is off: the messages are drawn as their own blocks.
+ */
+export function jobReports(job: JobState): string[] {
+  return reportLines(jobsStore(), jobKey(job));
 }
 
 /** Only expanded rows read logs, once per output/end event, never once per frame. */
-export function jobDetails(id: string): JobDetails | undefined {
+export function jobDetails(key: string): JobDetails | undefined {
   const s = jobsStore();
-  if (!s.details.has(id)) return undefined;
-  const cached = s.details.get(id);
+  if (!s.details.has(key)) return undefined;
+  const cached = s.details.get(key);
   if (cached) return cached;
+  const job = s.jobs.get(key);
+  if (job?.source !== undefined) {
+    // Nobody to ask: what the start said, and what the job's hidden messages
+    // said. Not cached: a message is hidden once its last job gets a row.
+    return { command: job.command, cwd: job.cwd, reports: s.options.hideNotifications ? reportLines(s, key) : undefined };
+  }
   let info: ProcessInfoLike | null | undefined;
   let output: unknown;
   try {
-    s.events?.emit("processes:request:get", { id, reply: (value: ProcessInfoLike | null) => { info = value; } });
-    s.events?.emit("processes:request:combined_output", { id, tailLines: 20, reply: (value: unknown) => { output = value; } });
+    s.events?.emit("processes:request:get", { id: key, reply: (value: ProcessInfoLike | null) => { info = value; } });
+    s.events?.emit("processes:request:combined_output", { id: key, tailLines: 20, reply: (value: unknown) => { output = value; } });
   } catch {
     // Missing/stale process providers must not break the transcript.
   }
@@ -404,71 +618,101 @@ export function jobDetails(id: string): JobDetails | undefined {
       line && (line.type === "stdout" || line.type === "stderr") && typeof line.text === "string",
     );
   }
-  s.details.set(id, details);
+  s.details.set(key, details);
   return details;
 }
 
 /** Seed once, then correct the snapshot from live state and early notifications. */
-function rememberJob(s: Store, seed: JobState, provider: JobProvider): JobState {
-  let job = s.jobs.get(seed.id);
+function rememberJob(s: Store, seed: JobState): JobState {
+  const key = jobKey(seed);
+  let job = s.jobs.get(key);
   if (!job) {
     job = { ...seed };
-    s.jobs.set(seed.id, job);
-    const live = s.events ? provider.lookup(s.events, seed.id) : undefined;
+    s.jobs.set(key, job);
+    const live = s.events ? (origin.get(seed) ?? providerFor(seed)).lookup(s.events, seed.id) : undefined;
     if (live === null) job.status = "gone";
-    else if (live) apply(s, seed.id, live);
-    const pending = s.pending.get(seed.id);
-    if (pending) apply(s, seed.id, pending);
-    s.pending.delete(seed.id);
+    else if (live) apply(s, key, live);
+    const pending = s.pending.get(key);
+    if (pending) apply(s, key, pending);
+    s.pending.delete(key);
   }
   return job;
 }
 
 type RenderedTool = ToolSnapshot & { ui?: { requestRender?(): void } };
 
-/** A direct start still replaces its call's row, just as before. */
+/** The provider that read a seed from its start; a restored seed goes by its `source`. */
+const origin = new WeakMap<JobState, JobProvider>();
+
+/** Every job a finished call started itself, from every provider that knows the call. */
+function startedBy(s: Store, tool: RenderedTool): JobState[] {
+  const seeds = new Map<string, JobState>();
+  for (const provider of s.providers) {
+    for (const seed of asList(provider.fromToolResult(tool))) {
+      if (seeds.has(jobKey(seed))) continue;
+      origin.set(seed, provider);
+      seeds.set(jobKey(seed), seed);
+    }
+  }
+  return [...seeds.values()];
+}
+
+/**
+ * Give a job its row. A message that named the job before then was drawn as
+ * its own block; with nothing running, no tick would redraw it hidden.
+ */
+function addRow(s: Store, key: string): void {
+  s.rows.add(key);
+  if (s.unrowed.delete(key)) repaint(s);
+}
+
+/** Take ownership of a call's own starts: rows, call links, the ticker. */
+function ownStarts(s: Store, tool: RenderedTool): JobState[] {
+  const seeds = startedBy(s, tool);
+  if (!seeds.length) return [];
+  if (tool.ui) s.ui = tool.ui;
+  const jobs = seeds.map((seed) => {
+    const key = jobKey(seed);
+    addRow(s, key);
+    linkCall(s, tool.toolCallId, key);
+    return rememberJob(s, seed);
+  });
+  ensureTicker(s, jobs);
+  return jobs;
+}
+
+/** A direct start still replaces its call's row, just as before (the first, if it started several). */
 export function jobForTool(tool: RenderedTool): JobState | undefined {
   const s = jobsStore();
   if (!s.options.enabled) return undefined;
-  for (const provider of s.providers) {
-    const seed = provider.fromToolResult(tool);
-    if (!seed) continue;
-    if (tool.ui) s.ui = tool.ui;
-    s.rows.add(seed.id);
-    linkCall(s, tool.toolCallId, seed.id);
-    const job = rememberJob(s, seed, provider);
-    ensureTicker(s);
-    return job;
-  }
-  return undefined;
+  return ownStarts(s, tool)[0];
 }
+
+const isSavedJob = (seed: any): seed is JobState =>
+  !!seed && !!part(seed.id) && !!str(seed.name) && STATUSES.includes(seed.status) &&
+  (seed.source === undefined || !!part(seed.source));
 
 /** All jobs this row owns, including starts made inside another tool. */
 export function jobsForTool(tool: RenderedTool): JobState[] {
   const s = jobsStore();
   if (!s.options.enabled) return [];
   if (tool.ui) s.ui = tool.ui;
-  const direct = jobForTool(tool);
+  const direct = ownStarts(s, tool);
   const details = tool.result?.details as { tidyBackgroundJobs?: unknown } | undefined;
   const saved = details?.tidyBackgroundJobs;
   const nested = tool.toolCallId ? s.nested.get(tool.toolCallId) : undefined;
-  if (!direct && !nested?.length && !Array.isArray(saved)) return [];
-  const jobs = new Map<string, JobState>(direct ? [[direct.id, direct]] : []);
+  if (!direct.length && !nested?.length && !Array.isArray(saved)) return [];
+  const jobs = new Map<string, JobState>(direct.map((job) => [jobKey(job), job]));
   const seeds = [...(nested ?? [])];
-  if (Array.isArray(saved)) {
-    for (const seed of saved) {
-      if (seed && str(seed.id) && str(seed.name) && ["running", "done", "failed", "killed", "gone"].includes(seed.status)) {
-        seeds.push(seed as JobState);
-      }
-    }
-  }
+  if (Array.isArray(saved)) seeds.push(...saved.filter(isSavedJob));
   for (const seed of seeds) {
-    const job = rememberJob(s, seed, piProcessesProvider);
-    jobs.set(job.id, job);
-    s.rows.add(job.id);
-    linkCall(s, tool.toolCallId, job.id);
+    const job = rememberJob(s, seed);
+    const key = jobKey(job);
+    jobs.set(key, job);
+    addRow(s, key);
+    linkCall(s, tool.toolCallId, key);
   }
-  ensureTicker(s);
+  ensureTicker(s, [...jobs.values()]);
   return [...jobs.values()];
 }
 
@@ -485,6 +729,19 @@ function clearJobSession(): void {
   s.nested.clear();
   s.pending.clear();
   s.details.clear();
+  s.reports.clear();
+  s.unrowed.clear();
+}
+
+/**
+ * What a resumed session restores a nested job from. Another extension's job
+ * is saved as it started: its reports replay from the transcript, and replayed
+ * onto its last state they would not end where they did live.
+ */
+function savedJob(job: JobState): JobState {
+  if (job.source === undefined) return { ...job };
+  const { source, id, name, startTime, command, cwd } = job;
+  return { source, id, name, status: "running", startTime, command, cwd };
 }
 
 /** Use pi's structured nested-call events, never script source or printed output. */
@@ -500,15 +757,17 @@ export function registerNestedJobs(pi: ExtensionAPI): void {
     if (!s.options.enabled) return;
     if (event.parentToolCallId) {
       const root = s.parents.get(event.parentToolCallId) ?? event.parentToolCallId;
-      const seed = piProcessesProvider.fromToolResult({
+      const seeds = startedBy(s, {
         toolName: event.toolName,
         args: event.input,
         isPartial: false,
         result: event,
       });
-      if (!seed) return;
+      if (!seeds.length) return;
       const jobs = s.nested.get(root) ?? [];
-      if (!jobs.some((job) => job.id === seed.id)) jobs.push(rememberJob(s, seed, piProcessesProvider));
+      for (const seed of seeds) {
+        if (!jobs.some((job) => jobKey(job) === jobKey(seed))) jobs.push(rememberJob(s, seed));
+      }
       s.nested.set(root, jobs);
       repaint(s);
       return;
@@ -520,7 +779,7 @@ export function registerNestedJobs(pi: ExtensionAPI): void {
     // live tracking, but cannot carry our metadata safely on a resumed session.
     const details = event.details;
     if (details !== undefined && (details === null || typeof details !== "object" || Array.isArray(details))) return;
-    return { details: { ...details, tidyBackgroundJobs: jobs.map((job) => ({ ...job })) } };
+    return { details: { ...details, tidyBackgroundJobs: jobs.map(savedJob) } };
   });
   pi.on("session_start", clearJobSession);
   pi.on("session_tree", clearJobSession);
@@ -547,27 +806,80 @@ export function jobNoteCount(toolCallId: string | undefined): number {
   const s = jobsStore();
   if (!toolCallId || !s.options.hideNotifications) return 0;
   let total = 0;
-  for (const id of s.callJobs.get(toolCallId) ?? []) total += s.jobs.get(id)?.notifications?.length ?? 0;
+  for (const key of s.callJobs.get(toolCallId) ?? []) total += s.jobs.get(key)?.notifications?.length ?? 0;
   return total;
 }
 
 /**
- * A message rendered: fold what it reports into its job. Returns true when it
- * should be hidden — its job has a row showing the same thing.
+ * Record a report message for a job, once: true the first time this message
+ * is seen. Its text stays readable from the job's row once the block is hidden.
+ */
+function firstReport(s: Store, key: string, message: MessageSnapshot): boolean {
+  const reports = s.reports.get(key) ?? new Map<object, Report>();
+  if (reports.has(message)) return false;
+  reports.set(message, { text: messageText(message.content) ?? "", folded: false });
+  s.reports.set(key, reports);
+  return true;
+}
+
+/**
+ * A message rendered: fold what it reports into its jobs. Returns true when it
+ * should be hidden — every job it names has a row showing the same thing.
  */
 export function noteJobMessage(message: MessageSnapshot | undefined): boolean {
   const s = jobsStore();
   if (!s.options.enabled || !message) return false;
-  for (const provider of s.providers) {
-    const hit = provider.fromMessage(message);
-    if (!hit) continue;
+  const hits = s.providers.flatMap((provider) => asList(provider.fromMessage(message)));
+  const keys = hits.map(jobKey);
+  for (const key of keys) if (!s.rows.has(key)) s.unrowed.add(key);
+  const theirs = hits.some((hit) => hit.source !== undefined);
+  // Another extension's report is hidden only when its rows can give all of
+  // it back: text, not an image.
+  const hidden = hits.length > 0 && s.options.hideNotifications && keys.every((key) => s.rows.has(key)) &&
+    (!theirs || textOnly(message.content));
+  // Another extension's report applies once per session, all of its hits for a
+  // job together. Applied on every frame, two reports with different notes
+  // would swap them back and forth and ask for a frame each time.
+  const fresh = new Set<string>();
+  for (const hit of hits) {
+    const key = jobKey(hit);
+    if (hit.source !== undefined && !fresh.has(key) && firstReport(s, key, message)) fresh.add(key);
+  }
+  // Its text and its `line` go under the row once, when its block is hidden:
+  // while the block is drawn, the row would repeat them.
+  const folding = new Set<Report>();
+  if (hidden) {
+    for (const key of keys) {
+      const report = s.reports.get(key)?.get(message);
+      if (report && !report.folded) folding.add(report);
+    }
+  }
+  // Folded text is new under the row; an empty report changes nothing there.
+  let changed = [...folding].some((report) => report.text !== "");
+  for (const hit of hits) {
+    const key = jobKey(hit);
+    let patch = hit.patch;
+    if (hit.source !== undefined) {
+      const report = s.reports.get(key)?.get(message);
+      const fold = report !== undefined && folding.has(report);
+      if (!fresh.has(key) && !fold) continue;
+      // Drawn, the block already shows a line its text holds: that line waits
+      // for the fold. Any other line goes under the row at once, and only once.
+      // A whole line of the block's text, compared uncapped with the report's
+      // own `line`: a cut note is never taken for a longer line, nor missed.
+      const shown = new Set((report?.text ?? "").split("\n").map(fullLine));
+      const held = (note: JobNotification) => shown.has(hit.line ?? note.text);
+      if (!fresh.has(key)) patch = { notifications: patch.notifications?.filter(held) };
+      else if (!fold) patch = { ...patch, notifications: patch.notifications?.filter((note) => !held(note)) };
+    }
     // On a reload the row rendered first, with the start snapshot: one more
     // frame lets it show what this message says.
-    if (!s.jobs.has(hit.id)) mergePending(s, hit.id, hit.patch);
-    else if (apply(s, hit.id, hit.patch)) repaint(s);
-    return s.options.hideNotifications && s.rows.has(hit.id);
+    if (!s.jobs.has(key)) mergePending(s, key, patch, hit.source);
+    else if (apply(s, key, patch)) changed = true;
   }
-  return false;
+  for (const report of folding) report.folded = true;
+  if (changed) repaint(s);
+  return hidden;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -579,7 +891,9 @@ const SPINNER = ["◐", "◓", "◑", "◒"];
 export const ANIMATE_MS = 5 * 60_000;
 
 export function spinnerFrame(job: JobState, now = Date.now()): string {
-  const age = job.startTime !== undefined ? now - job.startTime : 0;
+  // A job without a start time has no age to count: it stands still rather
+  // than turn forever.
+  const age = job.startTime !== undefined ? now - job.startTime : Infinity;
   return age < ANIMATE_MS ? SPINNER[Math.floor(now / 1000) % SPINNER.length] : "●";
 }
 
@@ -588,25 +902,33 @@ export function spinnerFrame(job: JobState, now = Date.now()): string {
  * running job is past the animation window (a dev server can run for hours —
  * the whole transcript re-renders on each tick). Stops when nothing runs.
  */
-function ensureTicker(s: Store): void {
-  if (s.timer) return;
-  const running = [...s.jobs.values()].filter((job) => job.status === "running" && s.rows.has(job.id));
-  if (running.length === 0) return;
+function ensureTicker(s: Store, seen: readonly JobState[]): void {
   const now = Date.now();
-  const young = running.some((job) => job.startTime === undefined || now - job.startTime < ANIMATE_MS);
+  const young = (job: JobState) => job.status === "running" && job.startTime !== undefined && now - job.startTime < ANIMATE_MS;
+  if (s.timer) {
+    // Only the jobs this row just showed can need a sooner tick: a job that
+    // just started does not wait out the minute an older one set.
+    if ((s.timerDelay ?? 0) <= 1000 || !seen.some(young)) return;
+    clearTimeout(s.timer);
+    s.timer = undefined;
+  }
+  const running = [...s.jobs.values()].filter((job) => job.status === "running" && s.rows.has(jobKey(job)));
+  if (running.length === 0) return;
+  const delay = running.some(young) ? 1000 : 60_000;
+  s.timerDelay = delay;
   s.timer = setTimeout(
     () => {
       s.timer = undefined;
       repaint(s);
-      ensureTicker(s);
+      ensureTicker(s, []);
     },
-    young ? 1000 : 60_000,
+    delay,
   );
   s.timer.unref?.();
 }
 
 /** Test seam. */
-export function resetJobs(providers: JobProvider[] = [piProcessesProvider]): void {
+export function resetJobs(providers: JobProvider[] = PROVIDERS()): void {
   const s = jobsStore();
   if (s.timer) clearTimeout(s.timer);
   s.unsubscribe?.();
@@ -619,6 +941,8 @@ export function resetJobs(providers: JobProvider[] = [piProcessesProvider]): voi
     nested: new Map(),
     pending: new Map(),
     details: new Map(),
+    reports: new Map(),
+    unrowed: new Set(),
     options: { enabled: true, hideNotifications: true },
   });
 }

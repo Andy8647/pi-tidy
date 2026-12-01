@@ -4,6 +4,22 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+**Background jobs from any extension.** Until now only pi-processes jobs got a live row; an extension that runs work in
+the background some other way left its start call as an ordinary row and its reports as full blocks in the chat. Such
+an extension can now name its jobs in two fields: `details.backgroundJobs` on the tool result that started them, and
+`details.backgroundJob` on the messages that report on them. The call's row then shows the job's state
+(`✗ fixture build  exit 3 · 9s`), a text report stops being drawn as a block once every job it names has a row, and
+its text is under the call when you open it, or under a click on the job's own row for a call's second job or one
+started inside another tool. The model still receives every message. Jobs are told apart by the extension's name and the job's id, and a
+resumed session rebuilds them from the transcript (a job started inside another tool only when that tool's `details` is
+an object or absent). `hideJobNotifications: false` draws the reports again, and
+`backgroundJobs: false` turns job rows off. See [Background jobs from any
+extension](README.md#background-jobs-from-any-extension).
+
 ## [0.13.1] - 2026-12-01
 
 ### Fixed
