@@ -280,9 +280,11 @@ export function jobsEnabled(): boolean {
 /** A watcher that ticks every second must not grow the session file. */
 const NOTE_LIMIT = 10;
 
-/** Notifications pile up; the same one arriving twice (event and message) lands once. */
-function appendNotes(job: JobState, incoming: readonly JobNotification[]): boolean {
-  const list = job.notifications ?? (job.notifications = []);
+/**
+ * Notifications pile up; the same one arriving twice (event and message), or
+ * repainted on every frame, lands once.
+ */
+function addNotes(list: JobNotification[], incoming: readonly JobNotification[]): boolean {
   let added = false;
   for (const note of incoming) {
     if (list.some((seen) => seen.text === note.text && seen.at === note.at)) continue;
@@ -307,14 +309,19 @@ function apply(s: Store, id: string, patch: Partial<JobState>): boolean {
     (job as unknown as Record<string, unknown>)[key] = value;
     changed = true;
   }
-  if (patch.notifications?.length && appendNotes(job, patch.notifications)) changed = true;
+  if (patch.notifications?.length && addNotes((job.notifications ??= []), patch.notifications)) changed = true;
   return changed;
 }
 
-/** Pending patches merge field by field; notifications append rather than replace. */
+/**
+ * Pending patches merge field by field; notifications append rather than replace.
+ * A job that never shows up (its start compacted away) keeps its patch for the
+ * session, and the message that made it renders on every frame.
+ */
 function mergePending(s: Store, id: string, patch: Partial<JobState>): void {
   const previous = s.pending.get(id);
-  const notifications = [...(previous?.notifications ?? []), ...(patch.notifications ?? [])];
+  const notifications = [...(previous?.notifications ?? [])];
+  addNotes(notifications, patch.notifications ?? []);
   s.pending.set(id, { ...previous, ...patch, ...(notifications.length ? { notifications } : {}) });
 }
 

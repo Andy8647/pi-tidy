@@ -12,12 +12,15 @@ import { Container, type TUI } from "@earendil-works/pi-tui";
 // The driver always comes from the PR; only Tidy's modules change between revisions.
 const [root, countArg, mode] = process.argv.slice(2);
 const count = Number(countArg);
-const opened = mode === "opened" || mode === "opened-2" || mode === "opened-large";
+// `running` is `opened-large` while a run is in flight: every earlier group is
+// settled, and only the agent-running flag differs.
+const large = mode === "opened-large" || mode === "running";
+const opened = mode === "opened" || mode === "opened-2" || large;
 // A large group has 23 calls plus a pinned edit, about what a long real reply makes.
-const perTurn = mode === "opened-large" ? 50 : 10;
+const perTurn = large ? 50 : 10;
 if (!root || !Number.isInteger(count) || count < perTurn || count % perTurn
-  || !["folded", "expanded", "turns", "opened", "opened-2", "opened-large"].includes(mode as string)) {
-  throw new Error("Usage: node scripts/bench-render.ts <checkout> <components: multiple of 10, or 50 for opened-large> <folded|expanded|turns|opened|opened-2|opened-large>");
+  || !["folded", "expanded", "turns", "opened", "opened-2", "opened-large", "running"].includes(mode as string)) {
+  throw new Error("Usage: node scripts/bench-render.ts <checkout> <components: multiple of 10, or 50 for opened-large and running> <folded|expanded|turns|opened|opened-2|opened-large|running>");
 }
 // A base from before the move to src/ keeps its modules at the root; the name is the same in both.
 const nested = existsSync(resolve(root, "src/index.ts"));
@@ -67,7 +70,7 @@ const assistant = (content: any[], stopReason = "stop") => {
   store?.note(message as any);
   return new AssistantMessageComponent(message as any, true);
 };
-const calls = mode === "opened-large"
+const calls = large
   ? [...Array.from({ length: 23 }, (_, call) => ["bash", "bash", "read"][call % 3]!), "edit"]
   : ["read", "bash", "codemode", "edit"];
 for (let turn = 0; turn < count / perTurn; turn++) {
@@ -133,11 +136,12 @@ if (opened) {
   turnModule.turnOptions.set({ ...turnModule.turnOptions.get(), collapseTurns: "afterRun", frameFinalReply: true, icons: true });
   for (const tool of tools) turnModule.expandTurnForTool((tool as unknown as { toolCallId: string }).toolCallId, true);
 }
+if (mode === "running") agentRunning.set(true);
 for (let frame = 0; frame < 20; frame++) chat.render(width);
 const preview = chat.render(width).join("\n");
 const markers = mode === "folded" ? ["3 calls", "diff"]
   : mode === "expanded" ? ["Source inspected", "value19"]
-  : mode === "opened-large" ? ["23 calls", "--reporter=verbose", "diff"]
+  : large ? ["23 calls", "--reporter=verbose", "diff"]
   : opened ? ["3 calls", "--reporter=verbose", "diff"]
   // A folded turn keeps its summary row and the final answer, nothing else.
   : ["4 calls", "Updated module"];

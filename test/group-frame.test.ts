@@ -10,6 +10,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import {
   AssistantMessageComponent,
   CustomMessageComponent,
@@ -1131,4 +1133,46 @@ test("a job's matched lines and its opened body hang on its arguments' column", 
   assert.ok(body, lines.join("\n"));
   // The column every opened call's body takes: pi pads a tool's output by one cell.
   assert.equal(body.indexOf("Started"), column(lines) + 1, lines.join("\n"));
+});
+
+test("a chat rebuilt after compaction lets go of the components it dropped", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  setFlagsFromString("--expose-gc");
+  const gc = runInNewContext("gc") as () => void;
+  resetGroups();
+  const chat = new Container();
+  // Built in a function of its own, so nothing on this stack keeps them alive.
+  const dropped = (() => {
+    const a = bash("ls", "a");
+    const streaming = new AssistantMessageComponent(undefined, true);
+    chat.addChild(textStep("Checking.", a.id));
+    chat.addChild(a.component);
+    chat.addChild(streaming);
+    agentRunning.set(true);
+    try {
+      // A carrier with live thinking: the two places that kept components by
+      // strong reference are the live row's text and the carrier's message key.
+      const message = { role: "assistant", content: [{ type: "thinking", thinking: "先想一下目录里有什么。" }], timestamp: 7, provider: "p", model: "m" };
+      streaming.updateContent(message as any, true);
+      assert.ok(visible(frame(chat)).some((line) => line.includes("thinking  先想一下")), frame(chat).join("\n"));
+    } finally {
+      agentRunning.set(false);
+    }
+    return { carrier: new WeakRef(streaming), tool: new WeakRef(a.component) };
+  })();
+
+  // pi clears the chat and builds it again from what compaction kept.
+  chat.clear();
+  const b = bash("pwd", "/tmp");
+  chat.addChild(textStep("Again.", b.id));
+  chat.addChild(b.component);
+  frame(chat);
+
+  // The repaint that settles a stalled thinking row holds its component until it fires.
+  t.mock.timers.tick(THOUGHT_LIVE_MS + 100);
+  // A WeakRef keeps its target until the current job ends.
+  await new Promise((resolve) => setImmediate(resolve));
+  gc();
+  assert.equal(dropped.carrier.deref(), undefined, "the dropped carrier can be collected");
+  assert.equal(dropped.tool.deref(), undefined, "so can the group it carried");
 });
