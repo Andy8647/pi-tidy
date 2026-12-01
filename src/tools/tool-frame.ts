@@ -34,7 +34,7 @@ import { hostRecord, nestedRunOf, type NestedRun } from "./nested-calls.ts";
 import { sliceByColumn } from "@earendil-works/pi-tui";
 import { clipToWidth } from "../draw/frame-draw.ts";
 import { fileIcon, PATH_ARG_TOOLS, toolKindIcon } from "../draw/icons.ts";
-import { closeJobDetails, jobsForTool, setJobOptions } from "./background-jobs.ts";
+import { closeJobDetails, jobKey, jobsForTool, setJobOptions } from "./background-jobs.ts";
 import { DEFAULT_BASH_RESULT_LINES } from "../config.ts";
 import { liveSlot, optionsRevision, tidyEnabled } from "../live.ts";
 import { expandTurnForTool, hideTurnTool, railTurnTool } from "../turns/turn-state.ts";
@@ -526,7 +526,7 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
     }
     if (grouping()) {
       if (!expanded && pointerDepth === 0 && !toolOptions.get().alwaysShow.has(this.toolName)) {
-        closeJobDetails(jobsForTool(this).map((job) => job.id));
+        closeJobDetails(jobsForTool(this).map(jobKey));
       }
       noteSetExpanded(this, expanded, pointerDepth > 0);
     }

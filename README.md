@@ -24,7 +24,7 @@ every box is drawn one way: rails by default, rounded frames if you prefer.
 - **User messages that fit** — as wide as the text, with the user icon and time in the top edge; a one-word prompt gets a small box (or a short pair of rules, as a rail). Or pi's own look
 - **Your own `!` commands** — framed in the user color with the `!` you typed, so a `!` run never passes for the agent's bash box
 - **Thinking, folded in** — a step that only thinks leaves a `thinking` row inside its group (a brain, the word, one line of what the model thought, sliding over the newest words while it streams); the summary counts the runs (`🧠 5 thoughts`), and a click opens that step's thinking full length, in a framed box with `󰧑 thinking` in its border. pi's `hideThinkingBlock` is ignored on purpose: the row is the same either way, and the click is the one way to read it
-- **Background jobs** — a call that starts a pi-processes job shows the job's live state on its row (`◐ process ticker  running 12s · READY matched`, then `✓ … exited 0 · 20s`); its `[process]` notifications are folded into that row, the matched log line they carried waits on a row of its own under it (open the group to read it), and a click opens the command, working directory and last 20 output lines without expanding the call
+- **Background jobs** — a call that starts a pi-processes job shows the job's live state on its row (`◐ process ticker  running 12s · READY matched`, then `✓ … exited 0 · 20s`); its `[process]` notifications are folded into that row, the matched log line they carried waits on a row of its own under it (open the group to read it), and a click opens the command, working directory and last 20 output lines without expanding the call. Any other extension can hand its jobs over the same way, through two fields in data it already writes ([Background jobs from any extension](#background-jobs-from-any-extension))
 - **A program reads as a call list** — a `codemode` script, a `fabric_exec` (pi-fabric) program, or any tool that records its [nested calls](#nested-calls): opened, the calls it ran are tidy rows with a name and a duration column, a failure's text and an edit's diff under their own row; the script and the output each fold to one row. Folded, what it ran hangs on its entry (`fabric_exec×1 (bash×2 edit×1)`), and a failure inside it reads as `1 nested failed`
 - **Side-by-side edit diffs** — two panes with line numbers on both sides, a bar and a tint per changed row, the changed word emphasised. A change the panes cannot fit in full — a line longer than a pane — stops being cut: that pair leaves the columns and takes the whole width, old above new, so the edit stays readable. Below `splitDiffMinWidth` it falls back to pi's unified diff
 - **One-line boxes** — a collapsed box keeps `bashResultLines` rows of output under a `(+N more lines, ctrl+o to expand)` footer, so a long call no longer owns the screen
@@ -331,7 +331,7 @@ and yellow for extension notices.
 
 | Key | Default | What it does | When it applies |
 |-----|---------|--------------|-----------------|
-| `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
+| `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for the first 5 minutes of a job with a known start time, then stands still; a job without one shows the still dot | Needs pi-processes, or an extension that writes `backgroundJobs`, and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
 | `hideJobNotifications` | `true` | Stops drawing a job's notifications (`[process] "ticker" matched stdout: READY`) once its row shows them. What the row cannot hold — the matched log line — lands on a row under the job inside its group, and a folded turn counts them (`· 2 matched`). The model still receives every message | Needs `backgroundJobs` and `groupTools`. A notification whose job has no row yet (another session, before a `/reload` re-renders it, pi-processes not loaded) keeps its own block, so nothing is lost |
 
 ### Other
@@ -425,6 +425,55 @@ no longer knows reads `not running`. A log match's line (the part its row cannot
 hold) is kept per job and drawn as a row under it inside the group; the message
 that carried it is not drawn. If that protocol changes, rows fall back to
 plain tool rows.
+
+### Background jobs from any extension
+
+An extension that runs work in the background hands it to tidy through data it
+already writes; tidy needs no code for it, and without tidy nothing changes.
+
+The tool result that started jobs lists them in `details.backgroundJobs`:
+
+```ts
+details: {
+  backgroundJobs: [{ source: "my-extension", id: "bg1", name: "npm test", startTime: Date.now(), command: "npm test", cwd }],
+}
+```
+
+A custom message of your own `customType` that reports on jobs names them in
+`details.backgroundJob`, one object or a list (`ad-process:notification` is
+pi-processes' own, and its `backgroundJob` is not read):
+
+```ts
+pi.sendMessage({
+  customType: "my-extension:job",
+  content: "Background job bg1 exited with code 3 after 9s. …", // what the model reads
+  display: true,
+  details: { backgroundJob: { source: "my-extension", id: "bg1", status: "failed", exitCode: 3, endTime: Date.now() } },
+});
+```
+
+`source` and `id` are required, non-empty strings without a NUL character (an
+entry that breaks this is ignored); together they are the job's key, so two
+extensions' ids never meet. `status` is `running`, `done`, `failed`, `killed` or
+`gone` (lost, for example with the pi process that ran it); a job that has ended
+stays ended, and `gone` gives way to `done`, `failed` or `killed`. `exitCode`, `signal` and
+`endTime` complete the row, `note` is a short word on it (`READY`), and `line`
+(with its time in `at`) lands on a row of its own under it; two lines with the
+same text and time are shown once, so give a repeated line its `at`. A job keeps
+the ten lines it received last, as pi-processes jobs do (a line whose report
+waited for another job's row is received when that report folds); the message text is kept in full, so
+put there whatever must stay readable.
+
+The call's row then shows the job, and a report is not drawn once every job it
+names has a row (in a folded group, a finished second job's row shows once the group is opened) and its content is text (`hideJobNotifications`); one with an image
+keeps its block. The model still receives the whole
+message; its text is under the call when you open it, or, for a call's second job
+or one started inside another tool, under a click on that job's own row. Both fields are read from the transcript,
+so a resumed session rebuilds the same rows (with the same state; when a
+report's line waited for its report to fold, for its own job's row or another's, the ten lines kept can differ). A job started inside another tool is
+saved in that tool's `details`, so it comes back only when those details are an
+object or absent. There are no lookups or live
+events: until a report says otherwise, a job is running.
 
 ### Mouse
 
