@@ -14,6 +14,7 @@ import { toolKindName } from "../tools/tool-groups.ts";
 import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics } from "./turn-state.ts";
 import { closeThinking } from "../tools/tool-group-view.ts";
 import { toolColor } from "../tools/tool-lines.ts";
+import { extraCounts, hasExtras } from "./turn-extras.ts";
 
 const NATIVE_VIEW = Symbol.for("pi-toolbox:message-view");
 export const TURN_LAYOUT = Symbol.for("pi-tidy:turn-layout");
@@ -89,6 +90,8 @@ export function hasProcess(turn: Turn): boolean {
 const processCache = new WeakMap<Turn, { version: number | undefined; value: boolean }>();
 function hasProcessUncached(turn: Turn): boolean {
   if (["error", "interrupted", "incomplete"].includes(turn.outcome) || turn.tools.size > 0) return true;
+  // What folds into the run (turn-extras.ts) needs the line it is counted on, and the click that opens it.
+  if (hasExtras(turn)) return true;
   let texts = 0;
   for (const message of turn.messages.values()) if (message.role === "assistant") {
     if (["error", "aborted", "length"].includes(message.stopReason ?? "")) return true;
@@ -195,6 +198,12 @@ function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: 
     // A job's matched lines hang on its row, which a folded turn does not draw.
     const notes = work.reduce((sum, each) => sum + (each.kind === "job" ? each.lines?.length ?? 0 : 0), 0);
     if (notes) add(theme.fg("muted", `${notes} matched`));
+    // Prompts, messages and notices folded into the run (turn-extras.ts): the count is their only sign.
+    const extras = extraCounts(turn);
+    const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+    if (extras.prompts) add(theme.fg("muted", plural(extras.prompts, "prompt")));
+    if (extras.messages) add(theme.fg("muted", plural(extras.messages, "message")));
+    if (extras.notices) add(theme.fg("muted", plural(extras.notices, "notice")));
   }
   const separator = theme.fg("muted", " · ");
   const plain = parts.join(separator);
