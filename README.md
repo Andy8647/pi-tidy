@@ -334,6 +334,20 @@ and yellow for extension notices.
 | `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
 | `hideJobNotifications` | `true` | Stops drawing a job's notifications (`[process] "ticker" matched stdout: READY`) once its row shows them. What the row cannot hold — the matched log line — lands on a row under the job inside its group, and a folded turn counts them (`· 2 matched`). The model still receives every message | Needs `backgroundJobs` and `groupTools`. A notification whose job has no row yet (another session, before a `/reload` re-renders it, pi-processes not loaded) keeps its own block, so nothing is lost |
 
+### What other extensions add to a run
+
+Other extensions put rows in the transcript that belong to a run but are not its process: a one-line notice
+(`💾 Memory auto-reviewed and updated`), a message such as a job's completion card, or a prompt an extension sends
+in your name (a goal's "Continue the active /goal", a scheduled task firing). These keys hand them to the run
+they arrived in. Folded, the run draws none of them and its summary counts them (`· 1 prompt · 2 messages ·
+3 notices`); open, each draws where it arrived. The model still reads every message. All three are off by default.
+
+| Key | Default | What it does | When it applies |
+|-----|---------|--------------|-----------------|
+| `foldNotices` | `false` | Folds an extension's info notice (`ctx.ui.notify`) into the run it arrived in, or into the run that just ended when it comes after | Needs `collapseTurns`. Warnings, errors and pi's own status rows keep their rows. Notices are not saved in the session, so a reloaded one is gone either way |
+| `foldMessages` | `[]` | Folds extension messages of these `customType`s into their run, for example `["scheduled-task", "background-task-notification"]`. `["*"]` folds every extension message | Needs `collapseTurns`. A message the model is woken by still wakes it |
+| `foldPrompts` | `[]` | Folds a user message whose text matches one of these patterns (JavaScript regular expressions; start one with `^` to match from the start of the text), for example `["^Goal mode is active", "^Continue the active /goal", "^\\[Scheduled task "]`. A pattern that does not compile is left out | Needs `collapseTurns`. Match only what extensions send: a pattern that matches your own messages folds them too |
+
 ### Other
 
 | Key | Default | What it does | When it applies |

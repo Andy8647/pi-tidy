@@ -138,6 +138,8 @@ export class TurnStore {
   /** A nested call's id → the call that ran it: the call that stands in for it on screen. */
   parentOf = new Map<string, string>();
   current?: Turn;
+  /** The run that settled last: a notice that arrives once it is over still belongs to it. */
+  last?: Turn;
   private toolStarts = new Map<string, number>();
   private toolIntervals: [number, number][] = [];
   pendingLlmAt?: number;
@@ -166,7 +168,12 @@ export class TurnStore {
    */
   note(message: TurnMessage, ended = false): SavedTurn | undefined {
     const key = messageKey(message);
-    if (!key || !this.current) return undefined;
+    if (!key) return undefined;
+    if (!this.current) {
+      // An extension's message between runs (a job's completion card) belongs to the run that just ended.
+      if (message.role === "custom" && this.last) this.attach(this.last, message);
+      return undefined;
+    }
     // A first answer is what makes a segment, and what a fold can hide. Before
     // one exists (the run's own prompt, or a steer that beat the first response,
     // or this message's own `message_end`) the message is part of the segment.
@@ -219,6 +226,13 @@ export class TurnStore {
       }
     }
     return closed;
+  }
+  /** Put a message in a run that already has its own messages, so it folds and counts with them. */
+  attach(turn: Turn, message: TurnMessage): void {
+    const key = messageKey(message);
+    if (!key || this.byMessage.has(key)) return;
+    add(turn, key, message);
+    this.byMessage.set(key, turn);
   }
   requestStart(now = Date.now()): void {
     if (this.current && this.toolStarts.size === 0) {
@@ -302,6 +316,7 @@ export class TurnStore {
     turn.toolMs = this.toolTime(turn, now);
     finishText(turn);
     this.current = undefined;
+    this.last = turn;
     this.pendingLlmAt = undefined;
     this.pendingRequestAt = undefined;
     this.pendingFirstTokenAt = undefined;
@@ -317,13 +332,23 @@ export class TurnStore {
     this.byTool.clear();
     this.parentOf.clear();
     this.current = undefined;
+    this.last = undefined;
     this.pendingLlmAt = undefined;
     let legacy: Turn | undefined;
+    // A custom message is a `custom_message` entry, not a `message` one: it joins the
+    // run of the message before it once every run is rebuilt (see the end).
+    const customs: Array<{ key: string; message: TurnMessage; after?: string }> = [];
+    let previous: string | undefined;
     for (const entry of entries) {
-      if (entry.type === "message") {
+      if (entry.type === "custom_message") {
+        const message = { role: "custom", customType: entry.customType, content: entry.content, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
+        const key = messageKey(message);
+        if (key) customs.push({ key, message, after: previous });
+      } else if (entry.type === "message") {
         const message = entry.message as TurnMessage;
         const key = messageKey(message);
         if (!key) continue;
+        previous = key;
         this.noteNested(message);
         if (!legacy || message.role === "user") legacy = newTurn();
         legacy.outcome = "unknown";
@@ -365,6 +390,13 @@ export class TurnStore {
         legacy = undefined;
       }
     }
+    for (const { key, message, after } of customs) {
+      const turn = after ? this.byMessage.get(after) : undefined;
+      if (!turn) continue;
+      add(turn, key, message);
+      this.byMessage.set(key, turn);
+    }
+    if (previous) this.last = this.byMessage.get(previous);
   }
 }
 
