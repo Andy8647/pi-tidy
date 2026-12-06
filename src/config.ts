@@ -100,6 +100,12 @@ export interface TidyConfig {
    * drew them.
    */
   dedupeErrors: boolean;
+  /** Fold an extension's info notice (`ctx.ui.notify`) into the run it arrived in. Warnings and errors keep their rows. */
+  foldNotices: boolean;
+  /** `customType`s of extension messages that fold into their run; `"*"` for every one. */
+  foldMessages: string[];
+  /** Patterns (JavaScript regex source): a user message that matches one folds into its run. */
+  foldPrompts: string[];
   /** Take tidy's frames and rails out of what pi's fullscreen selection copies. */
   cleanCopy: boolean;
   /**
@@ -203,6 +209,9 @@ const DEFAULTS: TidyConfig = {
   backgroundJobs: true,
   hideJobNotifications: true,
   dedupeErrors: true,
+  foldNotices: false,
+  foldMessages: [],
+  foldPrompts: [],
   cleanCopy: true,
   splitDiff: true,
   splitDiffMinWidth: 72,
@@ -263,10 +272,17 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A list of strings from settings, or a copy of the default when it is not one. */
+function strings(value: unknown, fallback: readonly string[]): string[] {
+  return Array.isArray(value) ? value.filter((item: unknown): item is string => typeof item === "string") : [...fallback];
+}
+
 function cloneDefaults(): TidyConfig {
   return {
     ...DEFAULTS,
     alwaysShowTools: [...DEFAULTS.alwaysShowTools],
+    foldMessages: [...DEFAULTS.foldMessages],
+    foldPrompts: [...DEFAULTS.foldPrompts],
     messageBorderColors: { ...DEFAULTS.messageBorderColors },
     toolColors: { ...DEFAULTS.toolColors },
   };
@@ -327,6 +343,9 @@ export function parseConfig(toolbox: any): TidyConfig {
     hideJobNotifications:
       typeof toolbox?.hideJobNotifications === "boolean" ? toolbox.hideJobNotifications : DEFAULTS.hideJobNotifications,
     dedupeErrors: typeof toolbox?.dedupeErrors === "boolean" ? toolbox.dedupeErrors : DEFAULTS.dedupeErrors,
+    foldNotices: typeof toolbox?.foldNotices === "boolean" ? toolbox.foldNotices : DEFAULTS.foldNotices,
+    foldMessages: strings(toolbox?.foldMessages, DEFAULTS.foldMessages),
+    foldPrompts: strings(toolbox?.foldPrompts, DEFAULTS.foldPrompts),
     cleanCopy: typeof toolbox?.cleanCopy === "boolean" ? toolbox.cleanCopy : DEFAULTS.cleanCopy,
     splitDiff: typeof toolbox?.splitDiff === "boolean" ? toolbox.splitDiff : DEFAULTS.splitDiff,
     splitDiffMinWidth:

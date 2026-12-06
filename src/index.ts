@@ -29,6 +29,7 @@ import { agentRunning, chromeStyle, liveSlot, tidyEnabled } from "./live.ts";
 import { openTidySettingsPopup } from "./settings-popup.ts";
 import { patchBashExecutions } from "./messages/bash-mode-frame.ts";
 import { patchErrorLines } from "./messages/error-lines.ts";
+import { foldExtrasOptions, installFoldExtras, promptPatterns } from "./turns/turn-extras.ts";
 import { installRunGaps } from "./messages/user-message.ts";
 import { restoreColor, withHexSwatchesCached } from "./messages/hex-swatches.ts";
 import { transformLatexEnvironmentsCached } from "./messages/latex-environments.ts";
@@ -385,6 +386,13 @@ function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
     // pi's non-tool error rows: one framed row per failure instead of one per
     // retry attempt.
     patchErrorLines({ enabled: config.dedupeErrors });
+    // Notices, extension messages and extension prompts that fold into their run.
+    foldExtrasOptions.set({
+      notices: config.enabled && config.foldNotices,
+      messages: config.enabled ? config.foldMessages : [],
+      prompts: config.enabled ? promptPatterns(config.foldPrompts) : [],
+    });
+    installFoldExtras();
   } catch (error) {
     console.debug("[pi-tidy] message box frame patch failed:", error);
   }
