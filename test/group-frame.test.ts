@@ -1067,6 +1067,23 @@ test("a running job keeps a spinning row under the folded header", () => {
   assert.ok(frame(chat).some((line) => /│ process ✓ {2}ticker {2}exited 0 · 1[23]s/.test(line)));
 });
 
+test("an ended job's row keeps the exit code and time of its own ending", () => {
+  resetJobs();
+  const startTime = Date.now() - 12_000;
+  const b = processesBus({ ticker: procInfo("ticker", { startTime }) });
+  connectJobs(b);
+  const chat = new Container();
+  const start = processStart("ticker");
+  chat.addChild(textStep("Starting.", start.id, "process"));
+  chat.addChild(start.component);
+  frame(chat);
+  b.emit("processes:ended", procInfo("ticker", { startTime, status: "exited", success: true, exitCode: 0, endTime: startTime + 12_000 }));
+  b.emit("processes:ended", procInfo("ticker", { startTime: startTime + 60_000, status: "exited", success: false, exitCode: 1, endTime: startTime + 90_000 }));
+  click(chat, "1 call");
+  const lines = frame(chat);
+  assert.ok(lines.some((line) => /│ process ✓ {2}ticker {2}exited 0 · 12s$/.test(line.trimEnd())), lines.join("\n"));
+});
+
 test("a job started while an old one waits out its minute gets its spinner on time", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
   resetJobs();
