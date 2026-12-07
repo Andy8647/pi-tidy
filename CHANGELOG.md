@@ -17,6 +17,11 @@ What changed in each released version of pi-tidy (published as
   rows keep their rows, and the model still reads every message. Leave the three settings out to keep today's
   screen.
 
+### Fixed
+
+- A run that pi started without a message of yours (a job's notice, a scheduled task) opened to an empty line: its
+  calls had joined the group of the run before, which stays folded. Its first step now starts a group of its own.
+
 ## [0.13.1] - 2026-12-01
 
 ### Fixed
