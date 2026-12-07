@@ -11,6 +11,9 @@ What changed in each released version of pi-tidy (published as
 - A finished background job took the exit code, signal and times of a later answer that contradicted its ending,
   while keeping its status: a job that had exited 0 could read `✓ ticker  exited 1 · 1m12s`. An answer whose status the
   row refuses no longer changes its exit code, signal, start or end time.
+- A background job started while every other running job was older than 5 minutes waited for the once-a-minute tick
+  the older jobs had set: until something else redrew the chat, its spinner stood still and its elapsed time froze for
+  up to a minute. It now turns from its first second.
 
 ## [0.13.1] - 2026-12-01
 

@@ -1084,6 +1084,26 @@ test("an ended job's row keeps the exit code and time of its own ending", () => 
   assert.ok(lines.some((line) => /│ process ✓ {2}ticker {2}exited 0 · 12s$/.test(line.trimEnd())), lines.join("\n"));
 });
 
+test("a job started while an old one waits out its minute gets its spinner on time", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.now() });
+  resetJobs();
+  const b = processesBus({ old: procInfo("old", { startTime: Date.now() - 10 * 60_000 }), fresh: procInfo("fresh") });
+  connectJobs(b);
+  const chat = new Container();
+  const old = processStart("old");
+  chat.addChild(textStep("Starting.", old.id, "process"));
+  chat.addChild(old.component);
+  frame(chat); // the old job only needs a tick a minute
+  const fresh = processStart("fresh");
+  chat.addChild(step(fresh.id, "process"));
+  chat.addChild(fresh.component);
+  frame(chat);
+  const before = renders;
+  t.mock.timers.tick(1000);
+  assert.ok(renders > before, "the new job's spinner turns within a second");
+  resetJobs();
+});
+
 test("a job's notifications are hidden once its row exists; strangers stay", () => {
   resetJobs();
   connectJobs(processesBus({ ticker: procInfo("ticker") }));
