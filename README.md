@@ -331,7 +331,7 @@ and yellow for extension notices.
 
 | Key | Default | What it does | When it applies |
 |-----|---------|--------------|-----------------|
-| `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for the first 5 minutes of a job with a known start time, then stands still; a job without one shows the still dot | Needs pi-processes, or an extension that writes `backgroundJobs`, and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
+| `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes, or an extension that reports its jobs, and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
 | `hideJobNotifications` | `true` | Stops drawing a job's notifications (`[process] "ticker" matched stdout: READY`) once its row shows them. What the row cannot hold — the matched log line — lands on a row under the job inside its group, and a folded turn counts them (`· 2 matched`). The model still receives every message | Needs `backgroundJobs` and `groupTools`. A notification whose job has no row yet (another session, before a `/reload` re-renders it, pi-processes not loaded) keeps its own block, so nothing is lost |
 
 ### Other
@@ -431,16 +431,8 @@ plain tool rows.
 An extension that runs work in the background hands it to tidy through data it
 already writes; tidy needs no code for it, and without tidy nothing changes.
 
-The tool result that started jobs lists them in `details.backgroundJobs`:
-
-```ts
-details: {
-  backgroundJobs: [{ source: "my-extension", id: "bg1", name: "npm test", startTime: Date.now(), command: "npm test", cwd }],
-}
-```
-
-A custom message of your own `customType` that reports on jobs names them in
-`details.backgroundJob`, one object or a list (`ad-process:notification` is
+When a job ends, send a custom message of your own `customType` that names it in
+`details.backgroundJob`, one job per message (`ad-process:notification` is
 pi-processes' own, and its `backgroundJob` is not read):
 
 ```ts
@@ -448,32 +440,39 @@ pi.sendMessage({
   customType: "my-extension:job",
   content: "Background job bg1 exited with code 3 after 9s. …", // what the model reads
   display: true,
-  details: { backgroundJob: { source: "my-extension", id: "bg1", status: "failed", exitCode: 3, endTime: Date.now() } },
+  details: { backgroundJob: { toolCallId, id: "bg1", status: "failed", exitCode: 3, endTime: Date.now() } },
 });
 ```
 
-`source` and `id` are required, non-empty strings without a NUL character (an
-entry that breaks this is ignored); together they are the job's key, so two
-extensions' ids never meet. `status` is `running`, `done`, `failed`, `killed` or
-`gone` (lost, for example with the pi process that ran it); a job that has ended
-stays ended, and `gone` gives way to `done`, `failed` or `killed`. `exitCode`, `signal` and
-`endTime` complete the row, `note` is a short word on it (`READY`), and `line`
-(with its time in `at`) lands on a row of its own under it; two lines with the
-same text and time are shown once, so give a repeated line its `at`. A job keeps
-the ten lines it received last, as pi-processes jobs do (a line whose report
-waited for another job's row is received when that report folds); the message text is kept in full, so
-put there whatever must stay readable.
+`toolCallId` is the call that started the job and `id` is your name for it; both
+are required, and together they are the job's key, so ids from different calls
+never meet. Within one call, keep each id unique across every extension that
+reports on it. `status` is `done`, `failed` or `killed`; `exitCode`,
+`signal` and `endTime` are optional. Send one report per job: once its row
+exists, a job that has ended stays ended.
 
-The call's row then shows the job, and a report is not drawn once every job it
-names has a row (in a folded group, a finished second job's row shows once the group is opened) and its content is text (`hideJobNotifications`); one with an image
-keeps its block. The model still receives the whole
-message; its text is under the call when you open it, or, for a call's second job
-or one started inside another tool, under a click on that job's own row. Both fields are read from the transcript,
-so a resumed session rebuilds the same rows (with the same state; when a
-report's line waited for its report to fold, for its own job's row or another's, the ten lines kept can differ). A job started inside another tool is
-saved in that tool's `details`, so it comes back only when those details are an
-object or absent. There are no lookups or live
-events: until a report says otherwise, a job is running.
+That call's row then shows the job (`✗ fixture build  exit 3 · 9s`), and the
+report is not drawn once the row exists and its content is text
+(`hideJobNotifications`); one with an image keeps its block. The model still
+receives the whole message. For the call's first direct job its text is under
+the call when you open it; for any other job, nested ones included, in the
+details its own row opens on a click.
+
+To show the job while it runs, also name it in `details.backgroundJobs` on the
+tool result that started it; `startTime` is required there:
+
+```ts
+details: {
+  backgroundJobs: [{ id: "bg1", name: "npm test", startTime: Date.now(), command: "npm test", cwd }],
+}
+```
+
+Both fields are read from the transcript, so a resumed session rebuilds the same
+rows. A job started inside another tool is saved in that tool's `details`, so it
+comes back only when those details are an object (not an array) or absent. Such a job needs its
+`backgroundJobs` entry: a report alone reaches only the row of the call it
+names, and a call inside another tool has no row of its own. There are no lookups
+or live events: until its report arrives, a declared job is running.
 
 ### Mouse
 

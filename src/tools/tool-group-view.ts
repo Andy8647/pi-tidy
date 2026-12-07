@@ -197,7 +197,7 @@ export function renderGroupedTool(
     );
     // A job another extension runs has no log to ask for: what its messages
     // said (and are no longer drawn as blocks) is read here, under the call.
-    if (job?.source !== undefined) {
+    if (job?.toolCallId !== undefined) {
       for (const report of wrapReports(jobReports(job), width - GUTTER_CELLS - bodyPadCells)) {
         lines.push(`${gutter}${bodyPad}${theme.fg("toolOutput", report)}`);
       }
@@ -223,13 +223,12 @@ export function renderGroupedTool(
     if (nested === job) continue;
     const key = jobKey(nested);
     const details = jobDetails(key);
-    // A start time the job never gave is not a reason to keep it out of view.
-    if (!open && !details && (nested.status !== "running" || now - (nested.startTime ?? -Infinity) < RUNNING_ROW_DELAY_MS)) continue;
+    if (!open && !details && (nested.status !== "running" || now - (nested.startTime ?? now) < RUNNING_ROW_DELAY_MS)) continue;
     const from = lines.length;
     const hot = hovered === `job:${key}`;
     const arrow = details ? "▾" : hot ? "▶" : "▸";
-    // A nested job is named by what runs it: pi-processes, or the extension that handed it over.
-    const row = formatJobLine({ toolName: nested.source ?? "process", isPartial: false }, nested, theme, icons, spinnerFrame(nested, now));
+    // A nested job is named by what started it: pi-processes, or another extension's tool.
+    const row = formatJobLine({ toolName: nested.toolName ?? "process", isPartial: false }, nested, theme, icons, spinnerFrame(nested, now));
     const line = `${rowPad}${theme.fg("muted", arrow)}${row}`;
     lines.push(hot ? hoverBand(line, width, theme) : clipToWidth(line, width, "…"));
     if (details) {
@@ -238,12 +237,9 @@ export function renderGroupedTool(
       }
     }
     spans.push({ key, from, to: lines.length - 1 });
-    // Open, a pi-processes job's own log already carries what it reported;
-    // an extension job has no log, so its lines stay, and come with its
-    // details even in a folded group. Otherwise folded, its pattern is on the
-    // row and the matched lines stay out of the summary.
-    const notes = nested.source !== undefined ? open || !!details : open && !details;
-    if (notes) for (const note of jobNoteRows(nested, theme, `${rowPad}  `)) lines.push(clipToWidth(note, width, "…"));
+    // Open, the job's own log already carries what it reported; folded, its
+    // pattern is on the row and the matched lines stay out of the summary.
+    if (!details && open) for (const note of jobNoteRows(nested, theme, `${rowPad}  `)) lines.push(clipToWidth(note, width, "…"));
   }
   nestedRowSpans.set(tool, spans);
   if (!live) groupedRows.set(tool, {
@@ -345,15 +341,13 @@ function wrapReports(lines: readonly string[], width: number): string[] {
 }
 
 function renderJobDetails(job: JobState, details: JobDetails, theme: ThemeLike, width: number): string[] {
-  const lines = [theme.fg("muted", `id: ${jobText(job.id)}${job.source !== undefined ? ` · ${jobText(job.source)}` : ""}`)];
+  const lines = [theme.fg("muted", `id: ${jobText(job.id)}`)];
   if (details.command) lines.push(theme.fg("toolOutput", `$ ${jobText(details.command)}`));
   if (details.cwd) lines.push(theme.fg("muted", `cwd: ${jobText(details.cwd)}`));
-  // A job no extension answers for: what its own messages said, oldest first.
-  // With hideJobNotifications off they are drawn as their own blocks instead.
-  if (job.source !== undefined) {
-    if (!details.reports) return lines;
-    if (details.reports.length === 0) lines.push(theme.fg("muted", "No reports yet."));
-    else for (const line of wrapReports(details.reports, width)) lines.push(theme.fg("toolOutput", line));
+  // Another extension's job has no logs: what its reports said, once their
+  // blocks are hidden (with hideJobNotifications off they stay in the chat).
+  if (job.toolCallId !== undefined) {
+    for (const line of wrapReports(details.reports ?? [], width)) lines.push(theme.fg("toolOutput", line));
   } else if (!details.logs) lines.push(theme.fg("muted", "Logs unavailable."));
   else if (details.logs.length === 0) lines.push(theme.fg("muted", "No output yet."));
   else for (const entry of details.logs) {

@@ -1087,7 +1087,7 @@ test("a job's notifications are hidden once its row exists; strangers stay", () 
 /** When the default fixture job started: nine seconds before `FIXTURE_END`. */
 const FIXTURE_END = Date.now();
 
-function extensionStart(command: string, jobs?: object[]) {
+function extensionStart(command: string, jobs?: object[] | null) {
   const id = `call-${++nextId}`;
   const c = new ToolExecutionComponent("bash", id, { command }, {}, bashDef as any, ui as any, cwd);
   c.setExpanded(false);
@@ -1098,21 +1098,21 @@ function extensionStart(command: string, jobs?: object[]) {
       content: [{ type: "text", text: "Started background job bg1." }],
       isError: false,
       durationMs: 5,
-      details: { backgroundJobs: jobs ?? [{ source: "jobs-ext", id: "bg1", name: "fixture build", startTime: FIXTURE_END - 9_000, command, cwd: "/work" }] },
+      details: jobs === null ? {} : { backgroundJobs: jobs ?? [{ id: "bg1", name: "fixture build", startTime: FIXTURE_END - 9_000, command, cwd: "/work" }] },
     } as any,
     false,
   );
   return { id, component: c as unknown as Box };
 }
 
-/** The extension's report: the text the model reads, and the job it is about. */
-const extensionReport = (content: string, report: object) =>
+/** The extension's report: the text the model reads, and how the job ended. */
+const extensionReport = (toolCallId: string, content: string, report: object) =>
   new CustomMessageComponent({
     role: "custom",
     customType: "background-job",
     content,
     display: true,
-    details: { backgroundJob: { source: "jobs-ext", id: "bg1", ...report } },
+    details: { backgroundJob: { toolCallId, id: "bg1", ...report } },
     timestamp: Date.now(),
   } as any);
 
@@ -1125,7 +1125,7 @@ test("another extension's job: its report folds into the row that started it and
   chat.addChild(start.component);
   chat.addChild(step(ls.id));
   chat.addChild(ls.component);
-  chat.addChild(extensionReport("Background job bg1 exited with code 3 after 9s.\nComplete output:\nout-alpha", {
+  chat.addChild(extensionReport(start.id, "Background job bg1 exited with code 3 after 9s.\nComplete output:\nout-alpha", {
     status: "failed", exitCode: 3, endTime: FIXTURE_END,
   }));
   chat.addChild(text("The build failed."));
@@ -1145,70 +1145,32 @@ test("a folded report's long line wraps under the opened call instead of losing 
   const start = extensionStart("make fixture");
   chat.addChild(textStep("Building.", start.id));
   chat.addChild(start.component);
-  chat.addChild(extensionReport(`Complete output:\n${"x".repeat(150)} END-OF-LINE`, { status: "done", exitCode: 0 }));
+  chat.addChild(extensionReport(start.id, `Complete output:\n${"x".repeat(150)} END-OF-LINE`, { status: "done", exitCode: 0 }));
   click(chat, "1 call");
   click(chat, "fixture build");
   const lines = frame(chat);
   assert.ok(lines.some((line) => line.includes("END-OF-LINE")), lines.join("\n"));
 });
 
-test("a call's second job without a start time still shows while it runs, folded", () => {
+test("a call that declared no job still takes in the report on its job", () => {
   resetJobs();
   const chat = new Container();
-  const start = extensionStart("make two", [
-    { source: "jobs-ext", id: "bg1", name: "first job", startTime: Date.now() - 9_000 },
-    { source: "jobs-ext", id: "bg2", name: "second job" },
-  ]);
-  const ls = bash("ls", "a");
+  const start = extensionStart("make fixture", null);
   chat.addChild(textStep("Building.", start.id));
   chat.addChild(start.component);
-  chat.addChild(step(ls.id));
-  chat.addChild(ls.component);
-  const lines = frame(chat);
-  assert.ok(lines.some((line) => /▸ [◐◓◑◒●] jobs-ext second job {2}running/.test(line)), lines.join("\n"));
-});
-
-test("a second job's line stays in view when its details open, since it has no log to carry it", () => {
-  resetJobs();
-  const chat = new Container();
-  const start = extensionStart("make two", [
-    { source: "jobs-ext", id: "bg1", name: "first job", startTime: Date.now() - 9_000 },
-    { source: "jobs-ext", id: "bg2", name: "second job", startTime: Date.now() - 9_000 },
-  ]);
-  chat.addChild(textStep("Building.", start.id));
-  chat.addChild(start.component);
-  chat.addChild(extensionReport("second job report body", { id: "bg2", line: "LINE-ONLY-READY", at: Date.now() }));
+  chat.addChild(extensionReport(start.id, "Background job bg1 exited with code 3.", { status: "failed", exitCode: 3 }));
+  frame(chat);
+  let lines = frame(chat);
+  assert.ok(!lines.some((line) => line.includes("exited with code 3")), `the report is folded:\n${lines.join("\n")}`);
   click(chat, "1 call");
-  assert.ok(frame(chat).some((line) => line.includes("LINE-ONLY-READY")), frame(chat).join("\n"));
-  click(chat, "second job");
-  const lines = frame(chat);
-  assert.ok(lines.some((line) => line.includes("second job report body")), `the details are open:\n${lines.join("\n")}`);
-  assert.ok(lines.some((line) => line.includes("LINE-ONLY-READY")), lines.join("\n"));
-});
-
-test("a running second job clicked in a folded group shows its line with its details", () => {
-  resetJobs();
-  const chat = new Container();
-  const start = extensionStart("make two", [
-    { source: "jobs-ext", id: "bg1", name: "first job", startTime: Date.now() - 9_000 },
-    { source: "jobs-ext", id: "bg2", name: "second job", startTime: Date.now() - 9_000 },
-  ]);
-  const ls = bash("ls", "a");
-  chat.addChild(textStep("Building.", start.id));
-  chat.addChild(start.component);
-  chat.addChild(step(ls.id));
-  chat.addChild(ls.component);
-  chat.addChild(extensionReport("second job report body", { id: "bg2", line: "LINE-ONLY-READY", at: Date.now() }));
-  click(chat, "second job");
-  const lines = frame(chat);
-  assert.ok(lines.some((line) => line.includes("second job report body")), `the details are open:\n${lines.join("\n")}`);
-  assert.ok(lines.some((line) => line.includes("LINE-ONLY-READY")), lines.join("\n"));
+  lines = frame(chat);
+  assert.ok(lines.some((line) => /bash ✗ .*exit 3/.test(line)), lines.join("\n"));
 });
 
 test("another extension's report whose job has no row keeps its own block", () => {
   resetJobs();
   const chat = new Container();
-  chat.addChild(extensionReport("Background job bg1 exited with code 0 after 1s.", { status: "done", exitCode: 0 }));
+  chat.addChild(extensionReport("call-unknown", "Background job bg1 exited with code 0 after 1s.", { status: "done", exitCode: 0 }));
   assert.ok(frame(chat).some((line) => line.includes("exited with code 0")), frame(chat).join("\n"));
 });
 
