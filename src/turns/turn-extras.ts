@@ -16,14 +16,13 @@
 
 import { InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { liveSlot, tidyEnabled } from "../live.ts";
+import { getTheme } from "../theme-access.ts";
 import { folded, turnFor, turnOptions, turnStore, type Turn, type TurnMessage } from "./turn-state.ts";
+import { hasProcess, railRows, TURN_RAIL_CELLS } from "./turn-view.ts";
 
 export interface FoldExtrasOptions {
-  /** Fold an extension's info notice into the run it arrived in. */
   notices: boolean;
-  /** `customType`s whose messages fold into their run; `"*"` folds every one. */
   messages: string[];
-  /** Patterns: a user message whose text matches one folds into its run. */
   prompts: RegExp[];
 }
 
@@ -43,7 +42,6 @@ function userText(content: unknown): string {
   return content.map((block: any) => (block?.type === "text" && typeof block.text === "string" ? block.text : "")).join("\n");
 }
 
-/** What a message folds as, or undefined when it keeps its own row. */
 export function extraKind(message: TurnMessage | undefined, options = foldExtrasOptions.get()): "message" | "prompt" | undefined {
   if (!message) return undefined;
   if (message.role === "custom") {
@@ -59,7 +57,6 @@ export function extraKind(message: TurnMessage | undefined, options = foldExtras
 
 const notices = new WeakMap<Turn, number>();
 
-/** How many of each the run holds; a folded summary line shows the ones it has. */
 export function extraCounts(turn: Turn): { notices: number; messages: number; prompts: number } {
   let messages = 0;
   let prompts = 0;
@@ -78,8 +75,12 @@ export function hasExtras(turn: Turn): boolean {
 
 const GATED = Symbol.for("pi-tidy:fold-extra");
 
-/** Draw nothing while the run that owns it is folded. Wraps a component once. */
-function gate(child: any, owner: () => Turn | undefined): void {
+/**
+ * Draw nothing while the run that owns it is folded. Open, a notice or a message
+ * hangs on the run's line with its calls; a prompt starts the run, so it stays above it.
+ * Wraps a component once.
+ */
+function gate(child: any, owner: () => Turn | undefined, onRail: boolean): void {
   if (!child || typeof child.render !== "function" || child[GATED]) return;
   const render = child.render;
   child[GATED] = true;
@@ -87,6 +88,10 @@ function gate(child: any, owner: () => Turn | undefined): void {
     if (tidyEnabled.get() && turnOptions.get().collapseTurns !== "off") {
       const turn = owner();
       if (turn && folded(turn)) return [];
+      const theme = getTheme();
+      if (onRail && turn && theme && hasProcess(turn) && width > TURN_RAIL_CELLS + 1) {
+        return railRows(render.call(this, width - TURN_RAIL_CELLS), theme);
+      }
     }
     return render.call(this, width);
   };
@@ -112,7 +117,7 @@ export function installFoldExtras(): void {
       const owner = store.current ?? store.last;
       if (kind === "message" && !turnFor(message) && owner) store.attach(owner, message);
       if (before >= 0 && kind) {
-        for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turnFor(message));
+        for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turnFor(message), kind === "message");
       }
       return result;
     };
@@ -132,7 +137,7 @@ export function installFoldExtras(): void {
       const before = chat.children.length;
       const result = notify.call(this, message, type);
       // pi rewrites its last status row in place when two arrive in a row: that row is gated already.
-      for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turn);
+      for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turn, true);
       notices.set(turn, (notices.get(turn) ?? 0) + 1);
       turn.version = (turn.version ?? 0) + 1;
       return result;

@@ -365,3 +365,35 @@ test("every program's calls hang on its own entry, codemode's and fabric's alike
   assert.ok(!/(^|[^d] )1 failed/.test(program), program);
   assert.ok(!program.includes("load×1"), "fabric's own plumbing stays out of the count");
 });
+
+test("a run woken without a message of yours opens to its own calls, not an empty line", () => {
+  resetGroups(); resetHover();
+  patchToolBoxFrames({ groupTools: true, groupOpen: false, icons: false, alwaysShowTools: ["edit", "write"] });
+  turnOptions.set({ ...turnOptions.get(), collapseTurns: "afterRun", frameFinalReply: true, icons: false });
+  const step = (id: string, at: number): any => ({
+    role: "assistant", timestamp: at, provider: "openai", model: "test", durationMs: 10, stopReason: "toolUse",
+    content: [{ type: "toolCall", id, name: "read", arguments: { path: `${cwd}/${id}.ts` } }],
+  });
+  const user = { role: "user", timestamp: 1000, content: "Go" };
+  const first = step("first-run-call", 1100);
+  const woken = step("woken-run-call", 2100);
+  const chat = new Container(); chat.addChild(new UserMessageComponent("Go"));
+  const tool = (message: any) => {
+    const call = message.content[0];
+    const component = new ToolExecutionComponent(call.name, call.id, call.arguments, {}, createReadToolDefinition(cwd) as any, { requestRender() {} } as any, cwd);
+    component.setArgsComplete(); component.markExecutionStarted();
+    component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false, durationMs: 10 });
+    return component;
+  };
+  // pi starts the second run for a job's notice: no message of yours, no text before its call.
+  chat.addChild(new AssistantMessageComponent(first, true)); chat.addChild(tool(first));
+  chat.addChild(new AssistantMessageComponent(woken, true)); chat.addChild(tool(woken));
+  const store = new TurnStore(); turnStore.set(store);
+  store.begin(1000); store.note(user, true); store.note(first, true); store.settle(false, 1500);
+  store.begin(2000); store.note(woken, true); store.settle(false, 2500);
+  const second = store.byMessage.get(`assistant:2100:openai:test`)!;
+  second.open = true;
+  const lines = frame(chat);
+  assert.ok(lines.some((line) => /\b1 call\b/.test(line) && lines.indexOf(line) > lines.findIndex((l) => /▾ took/.test(l))),
+    `the open run shows a group of its own calls:\n${lines.join("\n")}`);
+});

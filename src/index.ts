@@ -386,7 +386,6 @@ function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
     // pi's non-tool error rows: one framed row per failure instead of one per
     // retry attempt.
     patchErrorLines({ enabled: config.dedupeErrors });
-    // Notices, extension messages and extension prompts that fold into their run.
     foldExtrasOptions.set({
       notices: config.enabled && config.foldNotices,
       messages: config.enabled ? config.foldMessages : [],

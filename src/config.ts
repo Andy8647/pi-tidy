@@ -272,7 +272,6 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-/** A list of strings from settings, or a copy of the default when it is not one. */
 function strings(value: unknown, fallback: readonly string[]): string[] {
   return Array.isArray(value) ? value.filter((item: unknown): item is string => typeof item === "string") : [...fallback];
 }

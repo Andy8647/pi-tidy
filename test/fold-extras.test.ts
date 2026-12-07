@@ -68,7 +68,7 @@ test("a listed message folds into its run and is counted; other messages keep th
   assert.deepEqual(extraCounts(turn), { notices: 0, messages: 1, prompts: 0 });
   assert.match(visibleText(summaryLine(turn, getTheme()!, 200, false, 2000)), /1 message\b/);
   turn.open = true;
-  assert.match(rows(mode), /MESSAGE background-task-notification/, "open, it draws where it arrived");
+  assert.match(rows(mode), /│MESSAGE background-task-notification/, "open, it draws where it arrived, on the run's line");
 });
 
 test("an extension's prompt folds into the run it starts; your own message does not", () => {
