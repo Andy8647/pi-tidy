@@ -4,6 +4,14 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A finished background job took the exit code, signal and times of a later answer that contradicted its ending,
+  while keeping its status: a job that had exited 0 could read `✓ ticker  exited 1 · 1m12s`. An answer whose status the
+  row refuses no longer changes its exit code, signal, start or end time.
+
 ## [0.13.1] - 2026-12-01
 
 ### Fixed
