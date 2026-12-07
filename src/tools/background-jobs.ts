@@ -352,6 +352,8 @@ interface Store {
   ui?: { requestRender?(): void };
   unsubscribe?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  /** When the pending tick fires, on `performance.now()`'s clock, as timers run. */
+  timerDue?: number;
   options: { enabled: boolean; hideNotifications: boolean };
 }
 
@@ -415,13 +417,22 @@ function addNotes(list: JobNotification[], incoming: readonly JobNotification[])
 }
 
 /** Ended states never go back to running; "gone" yields to a real answer. */
+function refuses(was: JobStatus, next: JobStatus | undefined): boolean {
+  if (next === undefined || next === was) return false;
+  return next === "running" || (was !== "running" && was !== "gone");
+}
+
+function withoutEnding(patch: Partial<JobState>): Partial<JobState> {
+  const { status: _status, exitCode: _exitCode, signal: _signal, startTime: _startTime, endTime: _endTime, ...rest } = patch;
+  return rest;
+}
+
 function apply(s: Store, id: string, patch: Partial<JobState>): boolean {
   const job = s.jobs.get(id);
   if (!job) return false;
-  if (patch.status === "running" && job.status !== "running") patch = { ...patch, status: job.status };
-  if (job.status !== "running" && job.status !== "gone" && patch.status && patch.status !== job.status) {
-    patch = { ...patch, status: job.status };
-  }
+  // A refused ending brings no exit code, signal or times either: a done row
+  // must not read "exited 1" from a later, contradicting answer.
+  if (refuses(job.status, patch.status)) patch = withoutEnding(patch);
   let changed = false;
   for (const [key, value] of Object.entries(patch) as Array<[keyof JobState, unknown]>) {
     if (value === undefined || key === "notifications" || job[key] === value) continue;
@@ -579,7 +590,7 @@ function ownJobs(s: Store, tool: RenderedTool): JobState[] {
     linkCall(s, callId, key);
     return rememberJob(s, seed, provider);
   });
-  ensureTicker(s);
+  ensureTicker(s, jobs);
   return jobs;
 }
 
@@ -618,7 +629,7 @@ export function jobsForTool(tool: RenderedTool): JobState[] {
     s.rows.add(key);
     linkCall(s, tool.toolCallId, key);
   }
-  ensureTicker(s);
+  ensureTicker(s, [...jobs.values()]);
   return [...jobs.values()];
 }
 
@@ -776,19 +787,27 @@ export function spinnerFrame(job: JobState, now = Date.now()): string {
  * running job is past the animation window (a dev server can run for hours —
  * the whole transcript re-renders on each tick). Stops when nothing runs.
  */
-function ensureTicker(s: Store): void {
-  if (s.timer) return;
+function ensureTicker(s: Store, seen: readonly JobState[]): void {
+  const now = Date.now();
+  const young = (job: JobState) => job.status === "running" && (job.startTime === undefined || now - job.startTime < ANIMATE_MS);
+  if (s.timer) {
+    // Only the jobs this row just showed can need a sooner tick: a job that
+    // just started does not wait out the minute an older one set.
+    if ((s.timerDue ?? 0) <= performance.now() + 1000 || !seen.some(young)) return;
+    clearTimeout(s.timer);
+    s.timer = undefined;
+  }
   const running = [...s.jobs.values()].filter((job) => job.status === "running" && s.rows.has(jobKey(job)));
   if (running.length === 0) return;
-  const now = Date.now();
-  const young = running.some((job) => job.startTime === undefined || now - job.startTime < ANIMATE_MS);
+  const delay = running.some(young) ? 1000 : 60_000;
+  s.timerDue = performance.now() + delay;
   s.timer = setTimeout(
     () => {
       s.timer = undefined;
       repaint(s);
-      ensureTicker(s);
+      ensureTicker(s, []);
     },
-    young ? 1000 : 60_000,
+    delay,
   );
   s.timer.unref?.();
 }
