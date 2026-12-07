@@ -296,13 +296,22 @@ function addNotes(list: JobNotification[], incoming: readonly JobNotification[])
 }
 
 /** Ended states never go back to running; "gone" yields to a real answer. */
+function refuses(was: JobStatus, next: JobStatus | undefined): boolean {
+  if (next === undefined || next === was) return false;
+  return next === "running" || (was !== "running" && was !== "gone");
+}
+
+function withoutEnding(patch: Partial<JobState>): Partial<JobState> {
+  const { status: _status, exitCode: _exitCode, signal: _signal, startTime: _startTime, endTime: _endTime, ...rest } = patch;
+  return rest;
+}
+
 function apply(s: Store, id: string, patch: Partial<JobState>): boolean {
   const job = s.jobs.get(id);
   if (!job) return false;
-  if (patch.status === "running" && job.status !== "running") patch = { ...patch, status: job.status };
-  if (job.status !== "running" && job.status !== "gone" && patch.status && patch.status !== job.status) {
-    patch = { ...patch, status: job.status };
-  }
+  // A refused ending brings no exit code, signal or times either: a done row
+  // must not read "exited 1" from a later, contradicting answer.
+  if (refuses(job.status, patch.status)) patch = withoutEnding(patch);
   let changed = false;
   for (const [key, value] of Object.entries(patch) as Array<[keyof JobState, unknown]>) {
     if (value === undefined || key === "notifications" || job[key] === value) continue;
