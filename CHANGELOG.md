@@ -4,6 +4,14 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A background job started while every other running job was older than 5 minutes waited for the once-a-minute tick
+  the older jobs had set: until something else redrew the chat, its spinner stood still and its elapsed time froze for
+  up to a minute. It now turns from its first second.
+
 ## [0.13.1] - 2026-12-01
 
 ### Fixed

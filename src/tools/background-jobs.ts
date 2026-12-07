@@ -239,6 +239,8 @@ interface Store {
   ui?: { requestRender?(): void };
   unsubscribe?: () => void;
   timer?: ReturnType<typeof setTimeout>;
+  /** When the pending tick fires, on `performance.now()`'s clock, as timers run. */
+  timerDue?: number;
   options: { enabled: boolean; hideNotifications: boolean };
 }
 
@@ -437,7 +439,7 @@ export function jobForTool(tool: RenderedTool): JobState | undefined {
     s.rows.add(seed.id);
     linkCall(s, tool.toolCallId, seed.id);
     const job = rememberJob(s, seed, provider);
-    ensureTicker(s);
+    ensureTicker(s, [job]);
     return job;
   }
   return undefined;
@@ -468,7 +470,7 @@ export function jobsForTool(tool: RenderedTool): JobState[] {
     s.rows.add(job.id);
     linkCall(s, tool.toolCallId, job.id);
   }
-  ensureTicker(s);
+  ensureTicker(s, [...jobs.values()]);
   return [...jobs.values()];
 }
 
@@ -588,19 +590,27 @@ export function spinnerFrame(job: JobState, now = Date.now()): string {
  * running job is past the animation window (a dev server can run for hours —
  * the whole transcript re-renders on each tick). Stops when nothing runs.
  */
-function ensureTicker(s: Store): void {
-  if (s.timer) return;
+function ensureTicker(s: Store, seen: readonly JobState[]): void {
+  const now = Date.now();
+  const young = (job: JobState) => job.status === "running" && (job.startTime === undefined || now - job.startTime < ANIMATE_MS);
+  if (s.timer) {
+    // Only the jobs this row just showed can need a sooner tick: a job that
+    // just started does not wait out the minute an older one set.
+    if ((s.timerDue ?? 0) <= performance.now() + 1000 || !seen.some(young)) return;
+    clearTimeout(s.timer);
+    s.timer = undefined;
+  }
   const running = [...s.jobs.values()].filter((job) => job.status === "running" && s.rows.has(job.id));
   if (running.length === 0) return;
-  const now = Date.now();
-  const young = running.some((job) => job.startTime === undefined || now - job.startTime < ANIMATE_MS);
+  const delay = running.some(young) ? 1000 : 60_000;
+  s.timerDue = performance.now() + delay;
   s.timer = setTimeout(
     () => {
       s.timer = undefined;
       repaint(s);
-      ensureTicker(s);
+      ensureTicker(s, []);
     },
-    young ? 1000 : 60_000,
+    delay,
   );
   s.timer.unref?.();
 }
