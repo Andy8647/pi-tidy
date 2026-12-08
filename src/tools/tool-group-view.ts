@@ -11,10 +11,10 @@
  */
 
 import { stripVTControlCharacters } from "node:util";
-import { MouseRegion, Spacer, visibleWidth, Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { MouseRegion, Spacer, visibleWidth, wrapTextWithAnsi, Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { AssistantMessageComponent, CustomMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import {
-  ANIMATE_MS, closeJobDetails, jobDetails, jobForTool, jobNotes, jobsForTool, noteJobMessage,
+  ANIMATE_MS, closeJobDetails, jobDetails, jobForTool, jobKey, jobNotes, jobReports, jobsForTool, noteJobMessage,
   spinnerFrame, toggleJobDetails, type JobDetails, type JobState,
 } from "./background-jobs.ts";
 import { optionsRevision, tidyEnabled } from "../live.ts";
@@ -195,6 +195,13 @@ export function renderGroupedTool(
       tool,
       toggles.map((toggle) => ({ row: base + toggle.row, section: toggle.section as NestedSection })),
     );
+    // A job another extension runs has no log to ask for: what its messages
+    // said (and are no longer drawn as blocks) is read here, under the call.
+    if (job?.toolCallId !== undefined) {
+      for (const report of wrapReports(jobReports(job), width - GUTTER_CELLS - bodyPadCells)) {
+        lines.push(`${gutter}${bodyPad}${theme.fg("toolOutput", report)}`);
+      }
+    }
   }
   const spans: NestedRowSpan[] = [];
   const open = groupIsOpen(tool);
@@ -214,20 +221,22 @@ export function renderGroupedTool(
   const detailPad = `${rowPad}    `;
   for (const nested of jobs) {
     if (nested === job) continue;
-    const details = jobDetails(nested.id);
+    const key = jobKey(nested);
+    const details = jobDetails(key);
     if (!open && !details && (nested.status !== "running" || now - (nested.startTime ?? now) < RUNNING_ROW_DELAY_MS)) continue;
     const from = lines.length;
-    const hot = hovered === `job:${nested.id}`;
+    const hot = hovered === `job:${key}`;
     const arrow = details ? "▾" : hot ? "▶" : "▸";
-    const row = formatJobLine({ toolName: "process", isPartial: false }, nested, theme, icons, spinnerFrame(nested, now));
+    // A nested job is named by what started it: pi-processes, or another extension's tool.
+    const row = formatJobLine({ toolName: nested.toolName ?? "process", isPartial: false }, nested, theme, icons, spinnerFrame(nested, now));
     const line = `${rowPad}${theme.fg("muted", arrow)}${row}`;
     lines.push(hot ? hoverBand(line, width, theme) : clipToWidth(line, width, "…"));
     if (details) {
-      for (const body of renderJobDetails(nested, details, theme)) {
+      for (const body of renderJobDetails(nested, details, theme, width - visibleWidth(detailPad))) {
         lines.push(clipToWidth(`${detailPad}${body}`, width, "…"));
       }
     }
-    spans.push({ id: nested.id, from, to: lines.length - 1 });
+    spans.push({ key, from, to: lines.length - 1 });
     // Open, the job's own log already carries what it reported; folded, its
     // pattern is on the row and the matched lines stay out of the summary.
     if (!details && open) for (const note of jobNoteRows(nested, theme, `${rowPad}  `)) lines.push(clipToWidth(note, width, "…"));
@@ -264,7 +273,7 @@ const groupedRows = new WeakMap<object, {
   lines: string[];
 }>();
 
-interface NestedRowSpan { id: string; from: number; to: number }
+interface NestedRowSpan { key: string; from: number; to: number }
 const nestedRowSpans = new WeakMap<object, NestedRowSpan[]>();
 
 /** A call list's fold labels: one clickable row each. */
@@ -321,11 +330,25 @@ function jobNoteRows(job: JobState, theme: ThemeLike, pad: string): string[] {
   return rows;
 }
 
-function renderJobDetails(job: JobState, details: JobDetails, theme: ThemeLike): string[] {
+/**
+ * A folded report's lines, wrapped rather than clipped: once its block is
+ * hidden, these rows are the only place the end of a long line can be read.
+ * Wrapped to the width actually left, however narrow: the details pane clips
+ * each row to it, so a wider wrap would cut text off again.
+ */
+function wrapReports(lines: readonly string[], width: number): string[] {
+  return lines.flatMap((line) => wrapTextWithAnsi(jobText(line), Math.max(1, width)));
+}
+
+function renderJobDetails(job: JobState, details: JobDetails, theme: ThemeLike, width: number): string[] {
   const lines = [theme.fg("muted", `id: ${jobText(job.id)}`)];
   if (details.command) lines.push(theme.fg("toolOutput", `$ ${jobText(details.command)}`));
   if (details.cwd) lines.push(theme.fg("muted", `cwd: ${jobText(details.cwd)}`));
-  if (!details.logs) lines.push(theme.fg("muted", "Logs unavailable."));
+  // Another extension's job has no logs: what its reports said, once their
+  // blocks are hidden (with hideJobNotifications off they stay in the chat).
+  if (job.toolCallId !== undefined) {
+    for (const line of wrapReports(details.reports ?? [], width)) lines.push(theme.fg("toolOutput", line));
+  } else if (!details.logs) lines.push(theme.fg("muted", "Logs unavailable."));
   else if (details.logs.length === 0) lines.push(theme.fg("muted", "No output yet."));
   else for (const entry of details.logs) {
     lines.push(theme.fg(entry.type === "stderr" ? "error" : "toolOutput", `${entry.type}: ${jobText(entry.text)}`));
@@ -334,7 +357,7 @@ function renderJobDetails(job: JobState, details: JobDetails, theme: ThemeLike):
 }
 
 function closeGroupJobDetails(component: object): void {
-  for (const member of groupMembers(component)) closeJobDetails(jobsForTool(member as GroupedTool).map((job) => job.id));
+  for (const member of groupMembers(component)) closeJobDetails(jobsForTool(member as GroupedTool).map(jobKey));
 }
 
 function runningJob(jobs: JobState[]): JobState | undefined {
@@ -562,12 +585,12 @@ export function routeGroupedMouse(tool: GroupedTool, event: any, routing: MouseR
   const nested = typeof y === "number" ? nestedRowSpans.get(tool)?.find((span) => y >= span.from && y <= span.to) : undefined;
   if (nested) {
     if (event?.type === "move" && hoverIsTracked()) {
-      const row: HoverRow | null = y === nested.from ? `job:${nested.id}` : null;
+      const row: HoverRow | null = y === nested.from ? `job:${nested.key}` : null;
       if (row) markHoverClaimed();
       if (setHover(row ? tool : null, row, tool.ui)) tool.ui?.requestRender?.();
     }
     if (click && y === nested.from) {
-      toggleJobDetails(nested.id);
+      toggleJobDetails(nested.key);
       setHover(null, null);
       tool.ui?.requestRender?.();
       return { handled: true };
