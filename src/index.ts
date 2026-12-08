@@ -19,7 +19,6 @@ import { cleanCopy, installCleanCopy } from "./clean-copy.ts";
 import { patchContainerBoxes, patchMessageBoxes, patchToolBoxFrames } from "./frame.ts";
 import { collapsedResultBudget, shrinkResultPreview } from "./tools/result-preview.ts";
 import { noteHostRecord, resetHostRecords } from "./tools/nested-calls.ts";
-import { noteDelegateNotice, resetDelegateNotices } from "./turns/delegate-notices.ts";
 import { installSkillPrompts } from "./messages/skill-prompt.ts";
 import { connectTurns, restoreBranchTurns, toggleTurn } from "./turns/turn-lifecycle.ts";
 import { codeBlocksAvailable } from "./turns/turn-view.ts";
@@ -35,7 +34,7 @@ import { transformLatexEnvironmentsCached } from "./messages/latex-environments.
 import { createWriteCallComponent, formatWriteCallText } from "./tools/write-preview.ts";
 import { createReadPreviewComponent } from "./tools/markdown-latex-preview.ts";
 import { isLatexPath, isMarkdownPath } from "./tools/lang-support.ts";
-import { connectJobs, registerNestedJobs, type EventBusLike } from "./tools/background-jobs.ts";
+import { connectWork, registerWork, type EventBusLike } from "./tools/launched-work.ts";
 import { installGroupBoundaries } from "./tools/tool-group-view.ts";
 import { toolBodyInternalsAvailable } from "./tools/tool-frame.ts";
 import { getTheme, type ThemeLike } from "./theme-access.ts";
@@ -55,7 +54,6 @@ const liveTidyConfig = liveSlot<TidyConfig>("tidy-config", loadConfig());
 interface RuntimeHooks {
   patchesInstalled: boolean;
   turnsConnected: boolean;
-  jobsConnected: boolean;
   markdownConnected: boolean;
   hasMarkdownTransformerApi: boolean;
 }
@@ -355,7 +353,7 @@ function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
       bashResultLines: config.bashResultLines,
     });
     // Live job updates (pi-processes broadcasts on the shared extension bus).
-    connectJobs(config.enabled && config.backgroundJobs ? (pi as { events?: EventBusLike }).events : undefined);
+    connectWork(config.enabled ? (pi as { events?: EventBusLike }).events : undefined);
   } catch (error) {
     console.debug("[pi-tidy] tool box frame patch failed:", error);
   }
@@ -404,7 +402,6 @@ function needsReload(config: TidyConfig, runtime: RuntimeHooks): boolean {
   if (!config.enabled) return false;
   if (!runtime.patchesInstalled) return true;
   if (!runtime.turnsConnected && (config.collapseTurns !== "off" || config.finalReplyStyle !== "off")) return true;
-  if (!runtime.jobsConnected && config.backgroundJobs) return true;
   if (!runtime.markdownConnected && runtime.hasMarkdownTransformerApi && (config.renderLatex || config.hexSwatches)) return true;
   return false;
 }
@@ -468,7 +465,6 @@ export default function (pi: ExtensionAPI): void {
   const runtime: RuntimeHooks = {
     patchesInstalled: false,
     turnsConnected: false,
-    jobsConnected: false,
     markdownConnected: false,
     hasMarkdownTransformerApi: typeof (pi as { registerMarkdownTransformer?: unknown }).registerMarkdownTransformer === "function",
   };
@@ -523,11 +519,9 @@ export default function (pi: ExtensionAPI): void {
   pi.on("message_start", ({ message }) => noteHostRecord(message));
   pi.on("session_start", (_event, ctx) => resetHostRecords(ctx.sessionManager.getBranch()));
   pi.on("session_tree", (_event, ctx) => resetHostRecords(ctx.sessionManager.getBranch()));
-  // Sub-agent notices hang on the call that launched them (delegate-notices.ts):
-  // index them from the session and as they arrive.
-  pi.on("session_start", (_event, ctx) => resetDelegateNotices(ctx.sessionManager.getBranch()));
-  pi.on("session_tree", (_event, ctx) => resetDelegateNotices(ctx.sessionManager.getBranch()));
-  pi.on("message_start", ({ message }) => { noteDelegateNotice(message); });
+  // Work a call launched that reports back later (launched-work.ts): rebuilt
+  // from each session and branch, kept current from results and messages.
+  registerWork(pi);
   // `/skill:<name>` is the prompt that started the turn: drawn as one (skill-prompt.ts).
   installSkillPrompts();
   // Two blank rows between runs: the one pi puts in front of your message, widened.
@@ -543,14 +537,6 @@ export default function (pi: ExtensionAPI): void {
 
   runtime.patchesInstalled = true;
   applyPatchConfig(config, pi);
-  if (config.backgroundJobs) {
-    try {
-      registerNestedJobs(pi);
-      runtime.jobsConnected = true;
-    } catch (error) {
-      console.debug("[pi-tidy] nested job registration failed:", error);
-    }
-  }
 
   if (config.cleanCopy && !installCleanCopy()) {
     pi.on("session_start", (_event, ctx) => {

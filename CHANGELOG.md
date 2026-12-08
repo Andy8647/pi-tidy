@@ -4,6 +4,45 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.14.0] - 2026-12-08
+
+### Added
+
+**Background jobs from any extension.** Until now only pi-processes jobs got a live row; an extension that runs work in
+the background some other way left its start call as an ordinary row and its reports as full blocks in the chat. Such
+an extension can now send `details.backgroundJob` (`{ toolCallId, id, status, exitCode?, signal?, endTime? }`) on the
+message that reports a job's end, and optionally name the job in `details.backgroundJobs` on the tool result that
+started it, with its `startTime`, to show it while it runs. A row under the call then shows the job's state
+(`▸ ✗ fixture build  exit 3 · 9s`), a text report stops being drawn as a block, and a click on the row opens its text.
+The model still receives every message. A resumed session rebuilds the rows from the transcript (a job started inside
+another tool only when that tool's `details` is an object, not an array, or absent). `hideJobNotifications: false`
+draws the reports again, and `backgroundJobs: false` turns job rows off. See [Background jobs from any
+extension](README.md#background-jobs-from-any-extension) (#114, thanks @demrom).
+
+### Changed
+
+**One kind of row for everything a call starts in the background.** A pi-processes job, a billion-context sub-agent and
+another extension's job used to be drawn three different ways; they now follow the same rules.
+
+- The work hangs on a row under the call that started it, in every layout: grouped, `groupTools: false`, a call in
+  `alwaysShowTools`, and a turn on the rail. A `process start` call used to give its row up to the job; it now keeps its
+  own row, and the job's row sits under it, the way a job started inside a program already did.
+- A message reporting on that work is not drawn again while its call is on screen, folded included, whatever
+  `groupTools`, `frameMessages` and `collapseTurns` say. Sub-agent notices used to move only with turn folding and
+  message frames on. `hideJobNotifications: false` keeps every such message where it arrived.
+- A folded group keeps a row only for what is still running. A failed sub-agent no longer keeps its row there: the
+  group's line counts it with the other failures, as it does a failed job.
+- A turn's summary counts failed jobs (`1 job failed`) beside failed sub-agents, open or folded.
+- A click on an opened row's text no longer closes it; the row itself does.
+
+After a `/reload` from an earlier version, restart pi: the earlier version's patches stay installed until then and can
+still hide or show these messages the old way.
+
+### Fixed
+
+- pi-processes 0.14's notifications are hidden under their job's row again. 0.14 draws each report under a new message
+  type and keeps an undrawn copy under the old one, which was the only type read.
+
 ## [0.13.2] - 2026-12-07
 
 ### Fixed

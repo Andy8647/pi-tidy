@@ -89,9 +89,9 @@ export interface TidyConfig {
    * default: the diff is the point). They also end the group before them.
    */
   alwaysShowTools: string[];
-  /** Track background jobs (pi-processes) on the row of the call that started them. */
+  /** Track background jobs (pi-processes, or any extension that reports them) on a row under the call that started them. */
   backgroundJobs: boolean;
-  /** Hide a job's notification messages when its row already shows them. */
+  /** Don't draw a message reporting on work a call launched (a job, a sub-agent) while that call is drawn. */
   hideJobNotifications: boolean;
   /**
    * pi reports a failed request once per retry attempt, as a plain row with the

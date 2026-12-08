@@ -10,13 +10,9 @@
  * the groups get cut.
  */
 
-import { stripVTControlCharacters } from "node:util";
 import { MouseRegion, Spacer, visibleWidth, Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
-import { AssistantMessageComponent, CustomMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
-import {
-  ANIMATE_MS, closeJobDetails, jobDetails, jobForTool, jobNotes, jobsForTool, noteJobMessage,
-  spinnerFrame, toggleJobDetails, type JobDetails, type JobState,
-} from "./background-jobs.ts";
+import { AssistantMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
+import { ANIMATE_MS, closeWork, spinnerFrame, workFor, type LaunchedWork } from "./launched-work.ts";
 import { optionsRevision, tidyEnabled } from "../live.ts";
 import {
   hoverBand,
@@ -41,7 +37,6 @@ import {
   formatThoughtLabel,
   formatThoughtLine,
   formatToolRows,
-  formatJobLine,
   GUTTER_CELLS,
   groupGutter,
   formatDuration,
@@ -57,8 +52,6 @@ import {
   closeGroup,
   currentGroupHasMembers,
   groupMembers,
-  groupIsOpen,
-  RUNNING_ROW_DELAY_MS,
   noteBoundary,
   noteThinking,
   releaseCarrier,
@@ -110,15 +103,12 @@ export function renderGroupedTool(
   // Another extension may have patched a boundary render on top of ours
   // since; re-wrap so the boundaries keep being seen.
   installGroupBoundaries();
-  const job = options.pinned ? undefined : jobForTool(tool);
-  const jobs = options.pinned ? [] : jobsForTool(tool);
   if (tool.ui) rememberRenderer(tool.ui);
   const now = Date.now();
-  const plan = planFor(tool, options.pinned, runningJob(jobs) ?? job, now);
+  const plan = planFor(tool, options.pinned, now);
   if (takeLateJoin()) tool.ui?.requestRender?.();
   if (plan.revealIn !== undefined) scheduleReveal(tool, plan.revealIn);
   if (!plan.header && !plan.gutter) {
-    nestedRowSpans.delete(tool);
     nestedFoldSpans.delete(tool);
     return undefined;
   }
@@ -131,11 +121,12 @@ export function renderGroupedTool(
   const headerLine = plan.header
     ? groupHeaderLine(tool, plan.header, theme, width, icons, hovered === "header", now)
     : undefined;
-  // Only a settled call is cached: a partial tool or a background job puts a
-  // clock, a spinner or a growing body on these rows. A run in flight elsewhere
-  // does not: what it moves here (the group's live summary, a member joining or
-  // landing) arrives through the header and the column alignment, both compared below.
-  const live = tool.isPartial === true || job !== undefined || jobs.length > 0 || plan.revealIn !== undefined;
+  // Only a settled call is cached: a partial tool puts a clock and a growing
+  // body on these rows. A run in flight elsewhere does not: what it moves here
+  // (the group's live summary, a member joining or landing) arrives through the
+  // header and the column alignment, both compared below. The work a call
+  // launched hangs under these rows, drawn apart (see tool-frame.ts).
+  const live = tool.isPartial === true || plan.revealIn !== undefined;
   // The body is drawn through the tool's own frame cache, so an unchanged box
   // hands back the same array: its identity says "nothing under this row moved".
   //
@@ -144,8 +135,8 @@ export function renderGroupedTool(
   // left edge instead of starting under the rail. That makes the column the
   // group's business, not the call row's, so the row itself is told to hang
   // nothing (a box of its own still hangs its lines on `$ `, see frameBox).
-  // Everything else hung under the row (a job's matched lines, the jobs a call
-  // started, a sub-agent's notice) takes the same column: one left edge per row.
+  // Everything else hung under the row (the work a call launched) takes the
+  // same column: one left edge per row.
   const bodyPadCells = commandColumn(tool, { icons, align });
   if (plan.full && tool.rendererState) tool.rendererState.tidyCommandIndent = 0;
   const bodyPad = " ".repeat(bodyPadCells);
@@ -161,16 +152,14 @@ export function renderGroupedTool(
     // A reload can bring new tool colours with nothing else changed.
     cached.revision === optionsRevision()
   ) return cached.lines;
-  nestedRowSpans.delete(tool);
   nestedFoldSpans.delete(tool);
 
   const lines: string[] = [];
   if (headerLine !== undefined) lines.push(headerLine);
   const gutter = groupGutter(theme);
   if (plan.line || plan.full) {
-    const spinner = job ? spinnerFrame(job) : undefined;
     const rowWidth = width - GUTTER_CELLS;
-    const [row, below] = formatToolRows(tool, theme, { icons, job, spinner, hovered: hovered === "row", width: rowWidth, align, highlight, rowLines });
+    const [row, below] = formatToolRows(tool, theme, { icons, hovered: hovered === "row", width: rowWidth, align, highlight, rowLines });
     // An opened call keeps its row — it does not turn into something else — and
     // takes a tick off the rail to show what hangs below it.
     const line = plan.full ? `${tickGutter(theme)}${withoutLead(row!)}` : gutter + row;
@@ -196,43 +185,6 @@ export function renderGroupedTool(
       toggles.map((toggle) => ({ row: base + toggle.row, section: toggle.section as NestedSection })),
     );
   }
-  const spans: NestedRowSpan[] = [];
-  const open = groupIsOpen(tool);
-  // What the job reported since it started. A folded group knows one row for a
-  // running job, and its pattern is already on it: the matched lines wait until
-  // the group is opened, so a watcher that ticks every second costs nothing here.
-  // Below the body too, so the body's click geometry stays put.
-  if (job && open && !plan.full) {
-    for (const note of jobNoteRows(job, theme, `${gutter}${bodyPad}`)) lines.push(clipToWidth(note, width, "…"));
-  }
-  // Nested starts belong to the wrapper, but do not replace its result/error.
-  // Keep them below its body so the body's existing click geometry is unchanged.
-  // An opened box hangs them inside the body instead: they are what the script
-  // produced, on the same rail as its call rows and its output.
-  const inBody = plan.full;
-  const rowPad = inBody ? `${gutter}${bodyPad}${theme.fg("borderMuted", "│")} ` : `${gutter}${bodyPad}`;
-  const detailPad = `${rowPad}    `;
-  for (const nested of jobs) {
-    if (nested === job) continue;
-    const details = jobDetails(nested.id);
-    if (!open && !details && (nested.status !== "running" || now - (nested.startTime ?? now) < RUNNING_ROW_DELAY_MS)) continue;
-    const from = lines.length;
-    const hot = hovered === `job:${nested.id}`;
-    const arrow = details ? "▾" : hot ? "▶" : "▸";
-    const row = formatJobLine({ toolName: "process", isPartial: false }, nested, theme, icons, spinnerFrame(nested, now));
-    const line = `${rowPad}${theme.fg("muted", arrow)}${row}`;
-    lines.push(hot ? hoverBand(line, width, theme) : clipToWidth(line, width, "…"));
-    if (details) {
-      for (const body of renderJobDetails(nested, details, theme)) {
-        lines.push(clipToWidth(`${detailPad}${body}`, width, "…"));
-      }
-    }
-    spans.push({ id: nested.id, from, to: lines.length - 1 });
-    // Open, the job's own log already carries what it reported; folded, its
-    // pattern is on the row and the matched lines stay out of the summary.
-    if (!details && open) for (const note of jobNoteRows(nested, theme, `${rowPad}  `)) lines.push(clipToWidth(note, width, "…"));
-  }
-  nestedRowSpans.set(tool, spans);
   if (!live) groupedRows.set(tool, {
     width, icons, highlight, rowLines, line: plan.line, full: plan.full, hovered, align,
     header: headerLine, body, theme, result: tool.result, args: tool.args, revision: optionsRevision(), lines,
@@ -264,8 +216,6 @@ const groupedRows = new WeakMap<object, {
   lines: string[];
 }>();
 
-interface NestedRowSpan { id: string; from: number; to: number }
-const nestedRowSpans = new WeakMap<object, NestedRowSpan[]>();
 
 /** A call list's fold labels: one clickable row each. */
 export interface NestedFoldSpan {
@@ -299,46 +249,9 @@ export function routeNestedFold(tool: GroupedTool, event: any, section: NestedSe
   return undefined;
 }
 
-/** Logs are plain text here: no cursor moves, OSC payloads, tabs or embedded rows. */
-function jobText(text: string): string {
-  return stripVTControlCharacters(text).replace(/[\x00-\x1f\x7f-\x9f]/g, " ");
-}
-
-/** At most a few rows: a watcher that ticks every second must not grow the group. */
-const NOTE_ROWS = 3;
-
-/**
- * What a job reported since it started, one dim row each. The pattern is on the
- * job's own row (`READY matched`); the matched line itself has nowhere else to go.
- */
-function jobNoteRows(job: JobState, theme: ThemeLike, pad: string): string[] {
-  const notes = jobNotes(job);
-  if (notes.length === 0) return [];
-  const shown = notes.slice(-NOTE_ROWS);
-  const earlier = notes.length - shown.length;
-  const rows = shown.map((note) => `${pad}${theme.fg("muted", `· ${note.text}`)}`);
-  if (earlier > 0) rows.unshift(`${pad}${theme.fg("muted", `· +${earlier} earlier`)}`);
-  return rows;
-}
-
-function renderJobDetails(job: JobState, details: JobDetails, theme: ThemeLike): string[] {
-  const lines = [theme.fg("muted", `id: ${jobText(job.id)}`)];
-  if (details.command) lines.push(theme.fg("toolOutput", `$ ${jobText(details.command)}`));
-  if (details.cwd) lines.push(theme.fg("muted", `cwd: ${jobText(details.cwd)}`));
-  if (!details.logs) lines.push(theme.fg("muted", "Logs unavailable."));
-  else if (details.logs.length === 0) lines.push(theme.fg("muted", "No output yet."));
-  else for (const entry of details.logs) {
-    lines.push(theme.fg(entry.type === "stderr" ? "error" : "toolOutput", `${entry.type}: ${jobText(entry.text)}`));
-  }
-  return lines;
-}
-
+/** Folding a group shuts the rows its calls' work had open. */
 function closeGroupJobDetails(component: object): void {
-  for (const member of groupMembers(component)) closeJobDetails(jobsForTool(member as GroupedTool).map((job) => job.id));
-}
-
-function runningJob(jobs: JobState[]): JobState | undefined {
-  return jobs.filter((job) => job.status === "running").sort((a, b) => (a.startTime ?? Infinity) - (b.startTime ?? Infinity))[0];
+  for (const member of groupMembers(component)) closeWork(workFor(member.toolCallId).map((work) => work.key));
 }
 
 /**
@@ -419,11 +332,11 @@ function groupHeaderLine(
   hovered: boolean,
   now: number,
 ): string | undefined {
-  const jobs: JobState[] = [];
+  const jobs: LaunchedWork[] = [];
   const summary = summaryFor(
     anchor,
     (member) => {
-      const owned = jobsForTool(member as GroupedTool);
+      const owned = workFor(member.toolCallId);
       jobs.push(...owned);
       return owned;
     },
@@ -478,7 +391,7 @@ const headerLines = new WeakMap<object, { key: string; line: string }>();
 
 /** A quarter-turn frame that follows the wall clock, so any repaint advances it. */
 function thinkingSpinner(now: number): string {
-  return spinnerFrame({ id: "", name: "", status: "running", startTime: now }, now);
+  return spinnerFrame({ startTime: now }, now);
 }
 
 const revealScheduled = new WeakSet<object>();
@@ -514,11 +427,11 @@ function scheduleSettle(component: object, ms: number): void {
 }
 
 /** The header's glyph: spinning while any running job is young, then still. */
-function groupSpinner(jobs: JobState[]): string {
+function groupSpinner(jobs: LaunchedWork[]): string {
   const now = Date.now();
   const running = jobs.filter((job) => job.status === "running");
   const young = running.some((job) => job.startTime === undefined || now - job.startTime < ANIMATE_MS);
-  return young ? spinnerFrame({ id: "", name: "", status: "running", startTime: now }, now) : "●";
+  return young ? spinnerFrame({ startTime: now }, now) : "●";
 }
 
 /** The rows a call's own row runs on to under it: its second row, when it drew one. */
@@ -548,9 +461,7 @@ export interface MouseRouting {
  * presses and drags fall through so text selection keeps working.
  */
 export function routeGroupedMouse(tool: GroupedTool, event: any, routing: MouseRouting): unknown {
-  const job = routing.pinned ? undefined : jobForTool(tool);
-  const jobs = routing.pinned ? [] : jobsForTool(tool);
-  const plan = planFor(tool, routing.pinned, runningJob(jobs) ?? job);
+  const plan = planFor(tool, routing.pinned);
   if (!plan.header && !plan.gutter) return NOT_GROUPED;
 
   // pi-tui names buttons ("left"); accept the raw SGR code too.
@@ -559,22 +470,6 @@ export function routeGroupedMouse(tool: GroupedTool, event: any, routing: MouseR
   // A call list's fold labels: the script and the output open in place.
   const fold = nestedFoldAt(nestedFoldSpans.get(tool), y);
   if (fold) return routeNestedFold(tool, event, fold.section);
-  const nested = typeof y === "number" ? nestedRowSpans.get(tool)?.find((span) => y >= span.from && y <= span.to) : undefined;
-  if (nested) {
-    if (event?.type === "move" && hoverIsTracked()) {
-      const row: HoverRow | null = y === nested.from ? `job:${nested.id}` : null;
-      if (row) markHoverClaimed();
-      if (setHover(row ? tool : null, row, tool.ui)) tool.ui?.requestRender?.();
-    }
-    if (click && y === nested.from) {
-      toggleJobDetails(nested.id);
-      setHover(null, null);
-      tool.ui?.requestRender?.();
-      return { handled: true };
-    }
-    // The log body is selectable text, not the enclosing script's expand switch.
-    return undefined;
-  }
 
   // Pointer motion: light up the row under it, but never consume the packet —
   // pi still needs it for drag-selection. Repaint only when the row changes.
@@ -1215,15 +1110,4 @@ export function installGroupBoundaries(): void {
     noteBoundary(component);
     return "untrimmed";
   });
-  // A background job's notifications (`[process] "ticker" matched stdout:
-  // READY`) say what a row already shows. The model still receives them —
-  // this only skips drawing them, and the row they belong to carries the
-  // matched line itself (see `jobNoteRows`). Turn folding does not change that:
-  // the job's group is one click away, and a folded turn's summary counts them.
-  // Everything else keeps its own edges: a custom message is pi's
-  // `Box(1, 1, customMessageBg)` too, so the same trim that ate the user
-  // message's padding was eating its inset as well.
-  wrapBoundaryRender((CustomMessageComponent as any)?.prototype, (component) =>
-    noteJobMessage(component.message) ? "hidden" : "untrimmed",
-  );
 }

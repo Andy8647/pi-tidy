@@ -24,7 +24,7 @@ every box is drawn one way: rails by default, rounded frames if you prefer.
 - **User messages that fit** — as wide as the text, with the user icon and time in the top edge; a one-word prompt gets a small box (or a short pair of rules, as a rail). Or pi's own look
 - **Your own `!` commands** — framed in the user color with the `!` you typed, so a `!` run never passes for the agent's bash box
 - **Thinking, folded in** — a step that only thinks leaves a `thinking` row inside its group (a brain, the word, one line of what the model thought, sliding over the newest words while it streams); the summary counts the runs (`🧠 5 thoughts`), and a click opens that step's thinking full length, in a framed box with `󰧑 thinking` in its border. pi's `hideThinkingBlock` is ignored on purpose: the row is the same either way, and the click is the one way to read it
-- **Background jobs** — a call that starts a pi-processes job shows the job's live state on its row (`◐ process ticker  running 12s · READY matched`, then `✓ … exited 0 · 20s`); its `[process]` notifications are folded into that row, the matched log line they carried waits on a row of its own under it (open the group to read it), and a click opens the command, working directory and last 20 output lines without expanding the call
+- **Background work** — what a call starts that reports back later hangs under that call, a row each: a pi-processes job (`▸ ◐ ticker  running 12s · READY matched`, then `▸ ✓ ticker  exited 0 · 20s`), a billion-context sub-agent (`▸ ✗ reviewer  failed`), or a job of any other extension that names it in data it already writes ([Background jobs from any extension](#background-jobs-from-any-extension)). While the call is on screen, folded included, the messages reporting on that work are not drawn again where they arrived. A click on a row opens what they said, or for a pi-processes job its command, working directory and last 20 output lines, without expanding the call. A job's matched log line waits on a row of its own under it
 - **A program reads as a call list** — a `codemode` script, a `fabric_exec` (pi-fabric) program, or any tool that records its [nested calls](#nested-calls): opened, the calls it ran are tidy rows with a name and a duration column, a failure's text and an edit's diff under their own row; the script and the output each fold to one row. Folded, what it ran hangs on its entry (`fabric_exec×1 (bash×2 edit×1)`), and a failure inside it reads as `1 nested failed`
 - **Side-by-side edit diffs** — two panes with line numbers on both sides, a bar and a tint per changed row, the changed word emphasised. A change the panes cannot fit in full — a line longer than a pane — stops being cut: that pair leaves the columns and takes the whole width, old above new, so the edit stays readable. Below `splitDiffMinWidth` it falls back to pi's unified diff
 - **One-line boxes** — a collapsed box keeps `bashResultLines` rows of output under a `(+N more lines, ctrl+o to expand)` footer, so a long call no longer owns the screen
@@ -68,13 +68,14 @@ notification with no row to absorb it stay visible. A reply with no
 hidden process gets no summary. A folded run whose jobs matched log lines says
 so (`· 2 matched`), because the rows carrying those lines are inside the group.
 
-A background sub-agent's notice comes home to the turn that launched it. billion-context's `acp_delegate` sends
+A background sub-agent's notice comes home to the call that launched it. billion-context's `acp_delegate` sends
 `billion-context:delegate-notification` when a run ends (set `pi.subagents.notifyStructured: true` in its config), often
-after a later prompt. tidy hangs it under the `acp_delegate` call that launched the run, as a row you can click open
-(`▸ ✗ reviewer failed`), and the turn's summary counts the runs once each: `1 sub-agent failed` with the other failures,
-`sub-agents 2 completed` after the timings. A failure keeps its row under a folded group. A notice stays where it
-arrived when nothing can own it: no launching call recorded, runs launched in different turns, a turn compacted away,
-or `collapseTurns: "off"`. Only where the notice is drawn moves; the session and what the model reads are unchanged.
+after a later prompt. tidy hangs the run under the `acp_delegate` call that launched it, as a row you can click open
+(`▸ ✗ reviewer  failed`), and the turn's summary counts the runs once each: `1 sub-agent failed` with the other failures
+(`1 job failed` for a background job), `sub-agents 2 completed` after the timings. A notice stays where it arrived
+while its call is not on screen (no launching call recorded, a turn compacted away, another branch), when one of the
+runs it names has no call on screen, or with `hideJobNotifications: false`. Only where the notice is drawn moves; the
+session and what the model reads are unchanged.
 
 `took` is wall time. `LLM` is the main agent's model requests, including response wait. `tools` is
 the union of top-level tool intervals (codemode and MCP waits included, parallel and nested calls
@@ -151,7 +152,7 @@ Click a group's line for one row per call. A program's own calls (here a codemod
 
 <img src="https://raw.githubusercontent.com/Andy8647/pi-tidy/main/assets/group-open.png" alt="An opened group: a thinking row, a bash row and a codemode row with its nested calls" width="840">
 
-A background process (pi-processes), tracked on the row that started it:
+A background process (pi-processes), tracked under the call that started it:
 
 <img src="https://raw.githubusercontent.com/Andy8647/pi-tidy/main/assets/process.png" alt="A background process row with its live state" width="560">
 
@@ -331,8 +332,8 @@ and yellow for extension notices.
 
 | Key | Default | What it does | When it applies |
 |-----|---------|--------------|-----------------|
-| `backgroundJobs` | `true` | A call that started a job shows the job's live state on its row and in the summary. A running job keeps its row while folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes and `groupTools`: the state lives on a group's row, so a tool in `alwaysShowTools` has none to show it on |
-| `hideJobNotifications` | `true` | Stops drawing a job's notifications (`[process] "ticker" matched stdout: READY`) once its row shows them. What the row cannot hold — the matched log line — lands on a row under the job inside its group, and a folded turn counts them (`· 2 matched`). The model still receives every message | Needs `backgroundJobs` and `groupTools`. A notification whose job has no row yet (another session, before a `/reload` re-renders it, pi-processes not loaded) keeps its own block, so nothing is lost |
+| `backgroundJobs` | `true` | A call that started a job shows the job's live state on a row under it, and a failure in the group's summary. A running job keeps its row while its group is folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes, or an extension that reports its jobs. Works with every layout: grouped, `groupTools: false` and `alwaysShowTools`. Sub-agents are not jobs: their rows stay with this off |
+| `hideJobNotifications` | `true` | Stops drawing a message that reports on work a call launched (a job's `[process] "ticker" matched stdout: READY`, a sub-agent's notice) in any frame where that call is drawn, folded included: its row says the same and opens to the message's text. What the row cannot hold (a job's matched log line) lands on a row under the job, and a folded turn counts them (`· 2 matched`). The model still receives every message | A message whose call is not drawn (compacted away, another branch, a launching call not recorded) or that carries an image keeps its own block, so nothing is lost |
 
 ### Other
 
@@ -415,16 +416,67 @@ own assistant message, and steps that only call a tool don't split a group.
 `ctrl+o` and pi's own box clicks both arrive through `setExpanded`, which is how
 the group levels stay in step with pi's per-box expand flag.
 
-### Background jobs
+### Background work
 
-pi has no notion of a job that outlives its tool call, so `src/tools/background-jobs.ts`
-has a small provider interface. pi-processes is the one provider: its
-`processes:*` events on pi's shared extension bus keep a row live, its persisted
-`ad-process:notification` messages rebuild a reloaded session, and a process it
-no longer knows reads `not running`. A log match's line (the part its row cannot
-hold) is kept per job and drawn as a row under it inside the group; the message
-that carried it is not drawn. If that protocol changes, rows fall back to
-plain tool rows.
+pi has no notion of work that outlives its tool call. `src/tools/launched-work.ts`
+keeps one record per piece of work, whatever started it, and a reader per source
+that only translates: pi-processes (a `process start` result, its `processes:*`
+events on pi's shared extension bus, its persisted `pi-processes:notification`
+messages, `ad-process:notification` before 0.14), billion-context (`delegate-notification`), and any extension's
+`details.backgroundJob(s)`. The records are rebuilt from the branch on each
+session start, branch switch and compaction, then corrected by pi-processes'
+live answer; a process it no longer knows reads `not running`. Each record hangs
+under the call that launched it, and a call made inside a program hangs on the
+program's call. A message reporting on the work is not drawn in a frame where
+the calls it names drew every record it reports on. If a source's protocol
+changes, its reader reads nothing and its messages stay where they arrived.
+
+### Background jobs from any extension
+
+An extension that runs work in the background hands it to tidy through data it
+already writes; tidy needs no code for it, and without tidy nothing changes.
+
+When a job ends, send a custom message of your own `customType` that names it in
+`details.backgroundJob`, one job per message (`pi-processes:notification` and
+`ad-process:notification` are pi-processes' own, and their `backgroundJob` is not
+read):
+
+```ts
+pi.sendMessage({
+  customType: "my-extension:job",
+  content: "Background job bg1 exited with code 3 after 9s. …", // what the model reads
+  display: true,
+  details: { backgroundJob: { toolCallId, id: "bg1", status: "failed", exitCode: 3, endTime: Date.now() } },
+});
+```
+
+`toolCallId` is the call that started the job and `id` is your name for it; both
+are required, and together they are the job's key, so ids from different calls
+never meet. Within one call, keep each id unique across every extension that
+reports on it. `status` is `done`, `failed` or `killed`; `exitCode`,
+`signal` and `endTime` are optional. Send one report per job: once its row
+exists, a job that has ended stays ended.
+
+A row under that call then shows the job (`▸ ✗ fixture build  exit 3 · 9s`),
+and the report is not drawn while the call is on screen and its content is text
+(`hideJobNotifications`); one with an image keeps its block. The model still
+receives the whole message. A click on the job's row opens the report's text.
+
+To show the job while it runs, also name it in `details.backgroundJobs` on the
+tool result that started it; `startTime` is required there:
+
+```ts
+details: {
+  backgroundJobs: [{ id: "bg1", name: "npm test", startTime: Date.now(), command: "npm test", cwd }],
+}
+```
+
+Both fields are read from the transcript, so a resumed session rebuilds the same
+rows. A job started inside another tool is saved in that tool's `details`, so it
+comes back only when those details are an object (not an array) or absent. Such a job needs its
+`backgroundJobs` entry to come back: pi does not keep the result of a call made
+inside another tool, so that entry is what tidy saves. There are no lookups
+or live events: until its report arrives, a declared job is running.
 
 ### Mouse
 

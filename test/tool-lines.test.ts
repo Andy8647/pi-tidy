@@ -417,13 +417,6 @@ test("in a group the outcome follows the name, and the kind icon lines up with t
   assert.match(text(formatToolLine({ toolName: "bash", args: { command: "ls" }, isPartial: true }, theme, { icons: false, width: 60 })), /^ ⋯ bash ls/);
 });
 
-test("a background job's row in a group has the same shape", () => {
-  const job = { id: "1", name: "dev server", status: "running" } as any;
-  const align = { name: 6 };
-  const row = text(formatToolLine({ toolName: "bash", args: {}, isPartial: false }, theme, { icons: false, job, spinner: "◐", align }));
-  assert.match(row, /^ bash ◐ {4}dev server/, row);
-});
-
 test("a group row highlights a bash command when asked, and only a bash command", () => {
   const tagged: any = { fg: (color: string, value: string) => `<${color}>${value}</>` };
   const row = (toolName: string, args: unknown, options: object = {}) =>

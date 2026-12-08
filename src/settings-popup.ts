@@ -158,8 +158,8 @@ export const TIDY_SETTINGS: readonly TidySettingSpec[] = [
   booleanSpec("frameMessages", "Style compaction, branch, custom extension messages, and ! bash runs"),
   booleanSpec("dedupeErrors", "Fold repeated retry error rows into one framed row with ×N"),
   booleanSpec("cleanCopy", "Strip tidy frames and rails when copying fullscreen selections"),
-  booleanSpec("backgroundJobs", "Show live pi-processes job status on the tool row that started it"),
-  booleanSpec("hideJobNotifications", "Fold background job notification messages into their tool row"),
+  booleanSpec("backgroundJobs", "Show a background job's live state on a row under the call that started it"),
+  booleanSpec("hideJobNotifications", "Don't draw a job's or sub-agent's report again while its call is on screen"),
   booleanSpec("enabled", "Enable pi-tidy across the transcript"),
 ];
 

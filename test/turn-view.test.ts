@@ -12,7 +12,7 @@ import { paint } from "../src/draw/paint.ts";
 import { folded, messageKey, TurnStore, TURN_ENTRY, turnOptions, turnStore, type CollapseTurns } from "../src/turns/turn-state.ts";
 import { joinBoxCorners, replyLabel, summaryLine, railRows } from "../src/turns/turn-view.ts";
 import { getTheme } from "../src/theme-access.ts";
-import { jobForTool, noteJobMessage, resetJobs } from "../src/tools/background-jobs.ts";
+import { noteRenderedResult, noteReport, resetWork } from "../src/tools/launched-work.ts";
 
 initTheme("dark");
 const cwd = process.cwd();
@@ -118,19 +118,43 @@ test("a folded turn's summary counts what its jobs reported", () => {
   const turn = store.byTool.get("a")!;
   const theme = getTheme()!;
   assert.ok(!summaryLine(turn, theme, W, false, 2000).includes("matched"), "nothing reported yet");
-  resetJobs();
-  jobForTool({
+  resetWork();
+  noteRenderedResult({
     toolName: "process", toolCallId: "a", args: { action: "start" }, isPartial: false,
     result: { details: { process: { id: "p1", name: "ticker", status: "running", startTime: 1000 } } },
   });
-  noteJobMessage({ customType: "ad-process:notification", details: {
+  noteReport({ role: "custom", customType: "ad-process:notification", timestamp: 1900, content: "[process] tick", details: {
     kind: "log_match", processId: "p1", timestamp: 1900, logMatch: { pattern: "tick", stream: "stdout", line: "tick 5" },
   } });
   const line = summaryLine(turn, theme, W, false, 2000);
   assert.ok(line.includes("1 matched"), line);
   turn.open = true;
   assert.ok(!summaryLine(turn, theme, W, false, 2000).includes("matched"), "opened, the row itself carries it");
-  resetJobs(); // the store is global: later fixtures must not inherit this job
+  resetWork(); // the store is global: later fixtures must not inherit this job
+});
+
+test("work a turn launched that failed is counted per kind, open or folded", () => {
+  const { store } = fixture("afterRun", true);
+  const turn = store.byTool.get("a")!;
+  const theme = getTheme()!;
+  resetWork();
+  noteRenderedResult({
+    toolName: "process", toolCallId: "a", args: { action: "start" }, isPartial: false,
+    result: { details: { process: { id: "p1", name: "ticker", status: "running", startTime: 1000 } } },
+  });
+  noteReport({ role: "custom", customType: "ad-process:notification", timestamp: 1900, content: "[process] failed", details: {
+    kind: "failure", processId: "p1", timestamp: 1900, exitCode: 2,
+  } });
+  noteReport({ role: "custom", customType: "billion-context:delegate-notification", timestamp: 2100, content: "Run finished", details: {
+    version: 1, runs: [{ runId: "r1", status: "failed", originToolCallId: "a" }, { runId: "r2", status: "completed", originToolCallId: "a" }],
+  } });
+  for (const open of [false, true]) {
+    turn.open = open;
+    const line = summaryLine(turn, theme, W, false, 3000);
+    assert.ok(line.includes("1 job failed") && line.includes("1 sub-agent failed"), line);
+    assert.ok(line.includes("sub-agents 1 completed"), line);
+  }
+  resetWork();
 });
 
 test("the summary line is cached per frame but rebuilt when a second passes or the turn moves", () => {
