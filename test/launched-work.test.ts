@@ -267,6 +267,19 @@ test("a report draws nothing only in the frame its call claimed every record it 
   assert.equal(takeReport(ended), false);
 });
 
+test("a report first read in its own render is hidden that frame when its record is already claimed", () => {
+  resetWork();
+  noteRenderedResult(processStart("a", "p1"));
+  claimWork("a");
+  const first = notification("p1", "log_match", 2_000, { logMatch: { pattern: "READY", stream: "stdout", line: "READY" } });
+  const second = notification("p1", "log_match", 3_000, { logMatch: { pattern: "READY", stream: "stdout", line: "READY again" } });
+  assert.equal(takeReport(first), true, "no frame with the block in it");
+  assert.equal(takeReport(second), true, "each message takes the same claim once");
+  assert.equal(takeReport(first), false, "and only once");
+  claimWork("a");
+  assert.deepEqual([takeReport(first), takeReport(second)], [true, true]);
+});
+
 test("a report is read once per message: redrawing it asks for no frame", () => {
   resetWork();
   let frames = 0;

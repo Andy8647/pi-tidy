@@ -419,12 +419,16 @@ interface Store {
   parents: Map<string, string>;
   /** Report message → the records it reports on. Keyed by its time and text, the same however it was read. */
   messages: Map<string, string[]>;
-  /** What each rendered message object was read as. */
-  read: WeakMap<object, { id: string; keys: string[] }>;
+  /** What each rendered message object was read as, and the last claim on each record it took. */
+  read: WeakMap<object, { id: string; keys: string[]; took: number[] }>;
   /** Results already read at render: a result object is read once. */
   scanned: WeakSet<object>;
-  /** `<message>\0<record>` pairs a drawn call claimed this frame; each answers one render. */
-  claimed: Set<string>;
+  /**
+   * Record → the latest claim on it, numbered. A drawn call claims its records
+   * each frame; each message takes a claim once (see takeReport).
+   */
+  claimed: Map<string, number>;
+  claims: number;
   /** Records whose row is open. */
   open: Set<string>;
   /** A pi-processes job's command, cwd and log tail, read when its row opens and after each change. */
@@ -457,7 +461,8 @@ function emptyStore(options: Store["options"] = { jobs: true, hide: true }): Sto
     messages: new Map(),
     read: new WeakMap(),
     scanned: new WeakSet(),
-    claimed: new Set(),
+    claimed: new Map(),
+    claims: 0,
     open: new Set(),
     logs: new Map(),
     revision: 0,
@@ -647,13 +652,14 @@ function reportText(message: ReportMessage, kind: WorkKind): string {
  * undefined when no reader knows it. `fresh` is true the first time the
  * message is read at all, however it arrived.
  */
-function readReport(s: Store, message: ReportMessage): { id: string; keys: string[]; fresh: boolean } | undefined {
+function readReport(s: Store, message: ReportMessage): { id: string; keys: string[]; took: number[]; fresh: boolean } | undefined {
   const known = s.read.get(message);
   if (known) return known.keys.length ? { ...known, fresh: false } : undefined;
   const sightings = REPORTED.flatMap((reader) => reader(message));
   const { id, at } = reportId(message);
   const keys = sightings.map((sighting) => sighting.key);
-  s.read.set(message, { id, keys });
+  const entry = { id, keys, took: keys.map(() => 0) };
+  s.read.set(message, entry);
   if (!sightings.length) return undefined;
   const fresh = !s.messages.has(id);
   s.messages.set(id, keys);
@@ -661,7 +667,7 @@ function readReport(s: Store, message: ReportMessage): { id: string; keys: strin
     const kind = sighting.seed?.kind ?? s.records.get(sighting.key)?.kind ?? "job";
     sight(s, sighting, { id, at, text: reportText(message, kind) });
   }
-  return { id, keys, fresh };
+  return { ...entry, fresh };
 }
 
 function repaint(s: Store): void {
@@ -860,7 +866,7 @@ export function claimWork(toolCallId: string | undefined, ui?: { requestRender?(
   const s = store();
   if (ui) s.ui = ui;
   if (!s.options.hide) return list;
-  for (const work of list) for (const report of work.reports) s.claimed.add(`${report.id}\u0000${work.key}`);
+  for (const work of list) s.claimed.set(work.key, ++s.claims);
   return list;
 }
 
@@ -872,8 +878,10 @@ function textOnly(content: unknown): boolean {
 
 /**
  * Whether a message draws nothing this frame: every record it reports on was
- * claimed by its call. One claim answers one render: a call that stops being
- * drawn stops claiming, and the message is back on the next frame.
+ * claimed by its call since this message last drew. Each message takes a claim
+ * once, so a call that stops being drawn stops claiming and the message is
+ * back on the next frame. A claim is per record, not per report: a call's cost
+ * each frame does not grow with how many reports its work has had.
  */
 export function takeReport(message: unknown): boolean {
   const record = fields(message);
@@ -882,9 +890,12 @@ export function takeReport(message: unknown): boolean {
   const read = readReport(s, record as ReportMessage);
   if (!read) return false;
   if (read.fresh) repaint(s);
-  const pairs = read.keys.map((key) => `${read.id}\u0000${key}`);
-  const all = pairs.every((pair) => s.claimed.has(pair));
-  for (const pair of pairs) s.claimed.delete(pair);
+  let all = true;
+  read.keys.forEach((key, index) => {
+    const claim = s.claimed.get(key) ?? 0;
+    if (claim > read.took[index]!) read.took[index] = claim;
+    else all = false;
+  });
   return all && s.options.hide && textOnly(record.content);
 }
 
