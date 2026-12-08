@@ -112,6 +112,7 @@ export interface ReportMessage {
   content?: unknown;
   details?: unknown;
   timestamp?: unknown;
+  display?: unknown;
 }
 
 export interface EventBusLike {
@@ -156,7 +157,12 @@ interface ProcessInfoLike {
   errorMessage?: unknown;
 }
 
-const PROCESS_NOTIFICATION = "ad-process:notification";
+/**
+ * pi-processes' reports. Since 0.14 it sends each one twice: the drawn one under
+ * the new name and an undrawn copy under the old name, for older readers.
+ * Sessions from before that have only the old name, drawn.
+ */
+const PROCESS_NOTIFICATIONS = new Set(["pi-processes:notification", "ad-process:notification"]);
 const processKey = (id: string) => `p:${id}`;
 
 /** pi-processes' `ProcessInfo` → a patch. */
@@ -228,7 +234,8 @@ function processStarted(tool: ToolSnapshot): Sighting[] {
 }
 
 function processReported(message: ReportMessage): Sighting[] {
-  if (message.customType !== PROCESS_NOTIFICATION) return [];
+  // The undrawn copy says the same as the drawn one, which is the report.
+  if (!PROCESS_NOTIFICATIONS.has(message.customType as string) || message.display === false) return [];
   const hit = fromProcessNotification(message.details);
   return hit ? [{ key: processKey(hit.id), id: hit.id, seed: { kind: "job", tool: "process", live: true }, patch: hit.patch }] : [];
 }
@@ -318,7 +325,7 @@ function extensionStarted(tool: ToolSnapshot): Sighting[] {
 
 /** `details.backgroundJob: { toolCallId, id, status, exitCode?, signal?, endTime? }`: one job's end. */
 function extensionReported(message: ReportMessage): Sighting[] {
-  if (message.customType === PROCESS_NOTIFICATION) return [];
+  if (PROCESS_NOTIFICATIONS.has(message.customType as string)) return [];
   const e = fields(fields(message.details)?.backgroundJob);
   const toolCallId = str(e?.toolCallId);
   const id = str(e?.id);
@@ -631,7 +638,7 @@ function reportId(message: ReportMessage): { id: string; at: number; text: strin
 function reportText(message: ReportMessage, kind: WorkKind): string {
   if (kind === "sub-agent") return noticeBodyText(message as Parameters<typeof noticeBodyText>[0], noticeLabel(message as Parameters<typeof noticeLabel>[0]));
   // pi-processes' text is for the model; its row opens to the job's own log instead.
-  if (message.customType === PROCESS_NOTIFICATION) return "";
+  if (PROCESS_NOTIFICATIONS.has(message.customType as string)) return "";
   return noticeText(message as Parameters<typeof noticeText>[0]);
 }
 

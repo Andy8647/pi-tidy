@@ -98,6 +98,26 @@ test("pi-processes: how a process ended reads as done, failed or stopped", () =>
   connectWork(undefined);
 });
 
+test("pi-processes 0.14: the drawn report under the new name is read; its undrawn copy under the old name is not", () => {
+  resetWork();
+  noteRenderedResult(processStart("a", "p1"));
+  const drawn = { ...notification("p1", "failure", 2_000, { exitCode: 2 }), customType: "pi-processes:notification", display: true };
+  const copy = { ...notification("p1", "failure", 2_000, { exitCode: 2 }), display: false };
+  noteReport(copy);
+  assert.equal(workFor("a")[0]!.status, "running", "the copy says nothing");
+  noteReport(drawn);
+  assert.deepEqual([workFor("a")[0]!.status, workFor("a")[0]!.exitCode, workFor("a")[0]!.reports.length], ["failed", 2, 1]);
+  claimWork("a");
+  assert.equal(takeReport(drawn), true);
+  // A session from before 0.14 has the old name only, drawn.
+  rebuildWork([
+    { type: "message", message: { role: "assistant", content: [{ type: "toolCall", id: "b", name: "process", arguments: { action: "start" } }] } },
+    { type: "message", message: { role: "toolResult", toolCallId: "b", toolName: "process", details: { process: info("p2") } } },
+    { type: "custom_message", ...notification("p2", "success", 3_000, { exitCode: 0 }), display: true },
+  ]);
+  assert.deepEqual([workFor("b")[0]!.status, workFor("b")[0]!.exitCode], ["done", 0]);
+});
+
 test("pi-processes: a job its manager does not know is gone, and only a running one", () => {
   resetWork();
   connectWork(bus({}));

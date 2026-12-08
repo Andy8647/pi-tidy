@@ -421,8 +421,8 @@ the group levels stay in step with pi's per-box expand flag.
 pi has no notion of work that outlives its tool call. `src/tools/launched-work.ts`
 keeps one record per piece of work, whatever started it, and a reader per source
 that only translates: pi-processes (a `process start` result, its `processes:*`
-events on pi's shared extension bus, its persisted `ad-process:notification`
-messages), billion-context (`delegate-notification`), and any extension's
+events on pi's shared extension bus, its persisted `pi-processes:notification`
+messages, `ad-process:notification` before 0.14), billion-context (`delegate-notification`), and any extension's
 `details.backgroundJob(s)`. The records are rebuilt from the branch on each
 session start, branch switch and compaction, then corrected by pi-processes'
 live answer; a process it no longer knows reads `not running`. Each record hangs
@@ -437,8 +437,9 @@ An extension that runs work in the background hands it to tidy through data it
 already writes; tidy needs no code for it, and without tidy nothing changes.
 
 When a job ends, send a custom message of your own `customType` that names it in
-`details.backgroundJob`, one job per message (`ad-process:notification` is
-pi-processes' own, and its `backgroundJob` is not read):
+`details.backgroundJob`, one job per message (`pi-processes:notification` and
+`ad-process:notification` are pi-processes' own, and their `backgroundJob` is not
+read):
 
 ```ts
 pi.sendMessage({

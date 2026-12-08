@@ -38,6 +38,11 @@ another extension's job used to be drawn three different ways; they now follow t
 After a `/reload` from an earlier version, restart pi: the earlier version's patches stay installed until then and can
 still hide or show these messages the old way.
 
+### Fixed
+
+- pi-processes 0.14's notifications are hidden under their job's row again. 0.14 draws each report under a new message
+  type and keeps an undrawn copy under the old one, which was the only type read.
+
 ## [0.13.2] - 2026-12-07
 
 ### Fixed
