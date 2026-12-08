@@ -4,7 +4,7 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.14.0] - 2026-12-08
 
 ### Added
 
@@ -17,7 +17,7 @@ started it, with its `startTime`, to show it while it runs. A row under the call
 The model still receives every message. A resumed session rebuilds the rows from the transcript (a job started inside
 another tool only when that tool's `details` is an object, not an array, or absent). `hideJobNotifications: false`
 draws the reports again, and `backgroundJobs: false` turns job rows off. See [Background jobs from any
-extension](README.md#background-jobs-from-any-extension).
+extension](README.md#background-jobs-from-any-extension) (#114, thanks @demrom).
 
 ### Changed
 
