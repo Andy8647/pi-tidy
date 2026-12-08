@@ -234,7 +234,7 @@ export function nestedCallsOf(details: unknown, toolCallId?: string): NestedCall
  * The ids a result gives the calls its call made, from the tool's own
  * `details.calls` and from pi's `nestedCalls`. Something launched by one of them
  * names that id as its origin, not the call that ran the program (a sub-agent's
- * notice does, see delegate-notices.ts).
+ * notice does, see launched-work.ts).
  */
 export function nestedCallIds(message: unknown): string[] {
   const result = fields(message);

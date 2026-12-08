@@ -34,7 +34,7 @@ import { hostRecord, nestedRunOf, type NestedRun } from "./nested-calls.ts";
 import { sliceByColumn } from "@earendil-works/pi-tui";
 import { clipToWidth } from "../draw/frame-draw.ts";
 import { fileIcon, PATH_ARG_TOOLS, toolKindIcon } from "../draw/icons.ts";
-import { closeJobDetails, jobKey, jobsForTool, setJobOptions } from "./background-jobs.ts";
+import { claimWork, closeWork, noteRenderedResult, setWorkOptions, tickFor, toggleWork, workFor } from "./launched-work.ts";
 import { DEFAULT_BASH_RESULT_LINES } from "../config.ts";
 import { liveSlot, optionsRevision, tidyEnabled } from "../live.ts";
 import { expandTurnForTool, hideTurnTool, railTurnTool } from "../turns/turn-state.ts";
@@ -44,7 +44,7 @@ import { PI_DIFF_CONTEXT, trimDiffContext } from "./diff-context.ts";
 import { getTheme, type ThemeLike } from "../theme-access.ts";
 import { CALL_PROMPT_CELLS } from "./command-text.ts";
 import { groupIsOpen, pinnedJoints, noteSetExpanded, planFor, setGroupOpenDefault } from "./tool-groups.ts";
-import { claimNotices, noticeRows, toggleNotice } from "../turns/delegate-notices.ts";
+import { installReportHiding, workRows } from "./work-rows.ts";
 import { formatToolLine, groupGutter, setToolColors } from "./tool-lines.ts";
 import {
   installGroupBoundaries,
@@ -60,7 +60,7 @@ import {
   type NestedFoldSpan,
   type GroupedTool,
 } from "./tool-group-view.ts";
-import { nestedFoldHover, claimHover, hoverBand, installHoverTracking, isRowHovered, requestHoverRender } from "../hover.ts";
+import { nestedFoldHover, claimHover, hoverBand, hoveredRow, installHoverTracking, isRowHovered, requestHoverRender } from "../hover.ts";
 import { canCopyText, copyText } from "../clipboard.ts";
 import { COPIED_MS, chipLabels, chipWord, repaintChip } from "../turns/code-blocks.ts";
 
@@ -131,8 +131,8 @@ interface ToolBoxInternals extends GroupedTool {
   /** While the chip reads `copied`, after a click. */
   __pathCopyFlashUntil?: number;
   /**
-   * The sub-agent notices hung under this call last frame (delegate-notices.ts):
-   * the row they start at in this component's output, and each one's rows.
+   * The work hung under this call last frame (launched-work.ts): the row it
+   * starts at in this component's output, and each record's rows.
    */
   __notices?: { from: number; height: number; spans: Array<{ from: number; to: number; key: string }> };
   /** The split diff last built for this box, and what it was built from. */
@@ -373,7 +373,9 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
     toolRowLines,
     bashResultLines,
   });
-  setJobOptions({ enabled: backgroundJobs, hideNotifications: hideJobNotifications });
+  setWorkOptions({ jobs: backgroundJobs, hide: hideJobNotifications });
+  // Outermost on a custom message: a report its call already drew is not drawn twice.
+  installReportHiding();
   // Value, not a closure: the patch runs again on `/reload`, which is what
   // pushes a changed `groupOpen` down to the grouping state machine.
   setGroupOpenDefault(groupOpen);
@@ -489,14 +491,20 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
   anyProto.handleMouse = function (this: ToolBoxInternals, event: any) {
     if (!tidyEnabled.get()) return originalHandleMouse?.call(this, event);
     if (hideTurnTool(this.toolCallId)) return undefined;
-    // The sub-agent notices hung under the call: a click opens or shuts the one
-    // it lands on, and never reaches the box above them.
+    // The work hung under the call: a click opens or shuts the row it lands on,
+    // and never reaches the box above them. The pointer lights the row's first line.
     const hung = this.__notices;
     if (hung && typeof event?.y === "number" && event.y >= hung.from && event.y < hung.from + hung.height) {
-      if (event.type !== "click" || (event.button !== "left" && event.button !== 0)) return undefined;
       const y = event.y - hung.from;
       const span = hung.spans.find((each) => y >= each.from && y <= each.to);
-      if (span) toggleNotice(span.key);
+      if (event.type === "move") {
+        if (claimHover(this, span && y === span.from ? `job:${span.key}` : null)) this.ui?.requestRender?.();
+        return undefined;
+      }
+      if (event.type !== "click" || (event.button !== "left" && event.button !== 0)) return undefined;
+      // What an opened row shows is text to select, not a switch.
+      if (!span || y !== span.from) return undefined;
+      toggleWork(span.key);
       return { handled: true, render: true };
     }
     // Before the rail is discounted and before a group gets its say: the chip is the one
@@ -526,7 +534,7 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
     }
     if (grouping()) {
       if (!expanded && pointerDepth === 0 && !toolOptions.get().alwaysShow.has(this.toolName)) {
-        closeJobDetails(jobsForTool(this).map(jobKey));
+        closeWork(workFor(this.toolCallId).map((work) => work.key));
       }
       noteSetExpanded(this, expanded, pointerDepth > 0);
     }
@@ -1028,12 +1036,16 @@ function composeFramedCallList(
         measurePathChip(this, []);
         return [];
       }
-      // The sub-agent notices this call launched hang under it, and their own
-      // components draw nothing this frame — folded or not, this turn owns them.
-      const notices = claimNotices(this.toolCallId);
-      const withNotices = (rows: string[], w: number, pad: string, onlyFailures: boolean, rail?: string): string[] => {
-        if (notices.length === 0) return rows;
-        const drawn = noticeRows(notices, theme, { width: w, pad, icons: toolOptions.get().icons, onlyFailures });
+      // The work this call launched (launched-work.ts) hangs under it, and the
+      // messages reporting on it draw nothing this frame: folded or not, this
+      // call is on screen and owns them.
+      noteRenderedResult(this);
+      installReportHiding();
+      const work = claimWork(this.toolCallId, this.ui);
+      const withNotices = (rows: string[], w: number, pad: string, folded: boolean, rail?: string): string[] => {
+        if (work.length === 0) return rows;
+        tickFor(work);
+        const drawn = workRows(work, theme, { width: w, pad, icons: toolOptions.get().icons, folded, tool: this.toolName, hovered: hoveredRow(this) });
         if (drawn.rows.length === 0) return rows;
         this.__notices = { from: rows.length, height: drawn.rows.length, spans: drawn.spans };
         return [...rows, ...(rail === undefined ? drawn.rows : railRows(drawn.rows, theme, rail))];

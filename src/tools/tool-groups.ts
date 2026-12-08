@@ -31,7 +31,7 @@
  * first and get translated into "level 1" / "level 2".
  */
 
-import type { JobStatus } from "./background-jobs.ts";
+import type { WorkStatus } from "./launched-work.ts";
 import { agentRunning, groupOpen } from "../live.ts";
 import { nestedCallFailed, nestedCallsOf } from "./nested-calls.ts";
 
@@ -40,10 +40,8 @@ export interface GroupMember {
   durationMs?: number;
   isPartial: boolean;
   isError?: boolean;
-  /** The background job this call started (background-jobs.ts), if any. */
-  job?: JobStatus;
-  /** A wrapper can own several jobs without becoming several tool calls. */
-  jobs?: Array<{ status: JobStatus; fresh: boolean }>;
+  /** The work this call launched (launched-work.ts): a failure counts as the call's, a running one spins. */
+  jobs?: Array<{ status: WorkStatus; fresh: boolean }>;
   /** Running for under RUNNING_ROW_DELAY_MS: not worth announcing yet. */
   fresh?: boolean;
   /** A program's own calls, which this row counts instead of hiding behind `codemode×N`. */
@@ -130,7 +128,7 @@ export function buildGroupSummary(members: GroupMember[], thoughts = 0, thinking
   let nestedFailed = 0;
   let jobsRunning = 0;
   for (const member of members) {
-    const jobs = member.jobs ?? (member.job ? [{ status: member.job, fresh: !!member.fresh }] : []);
+    const jobs = member.jobs ?? [];
     const failedJobs = jobs.filter((job) => job.status === "failed").length;
     failed += Math.max(!member.isPartial && member.isError ? 1 : 0, failedJobs);
     jobsRunning += jobs.filter((job) => job.status === "running" && !job.fresh).length;
@@ -272,7 +270,7 @@ export const RUNNING_ROW_DELAY_MS = 1000;
 
 /** The running thing's age, for the delay above. */
 export interface JobTiming {
-  status: JobStatus;
+  status: WorkStatus;
   /** Epoch ms. */
   startTime?: number;
 }
@@ -601,9 +599,8 @@ export function takeLateJoin(): boolean {
  * `pinned`: the tool is in `alwaysShowTools`. It draws pi's own box and acts as
  * a boundary — whatever follows it starts a new group.
  */
-/** Ms the call (or its job) has been running, or undefined when nothing runs. */
-function runningFor(tool: ToolLike, job: JobTiming | undefined, now: number): number | undefined {
-  if (job?.status === "running") return now - (job.startTime ?? now);
+/** Ms the call has been running, or undefined when it is not. */
+function runningFor(tool: ToolLike, now: number): number | undefined {
   if (tool.isPartial) return now - (firstSeen.get(tool) ?? now);
   return undefined;
 }
@@ -613,7 +610,7 @@ export function currentGroupHasMembers(): boolean {
   return current.members.length > 0;
 }
 
-export function planFor(tool: ToolLike, pinned = false, job?: JobTiming, now = Date.now()): ViewPlan {
+export function planFor(tool: ToolLike, pinned = false, now = Date.now()): ViewPlan {
   if (pinned) {
     if (tool.toolCallId && !pinnedById.has(tool.toolCallId)) {
       pinnedById.set(tool.toolCallId, new WeakRef(tool));
@@ -637,8 +634,8 @@ export function planFor(tool: ToolLike, pinned = false, job?: JobTiming, now = D
     // 运行中的那个露一行 B,否则长命令跑三十秒时 C 行一动不动(跑满一秒才露,
     // 免得几十毫秒的调用闪一下)。失败的不再挂行:一个五十来个调用的折叠组,
     // 每条失败都在下面吊一行红色,折叠就白折了——摘要行带着 `✗ N failed`,
-    // 要看是哪一条就点开。后台任务同理,只有还在跑的才露。
-    const age = runningFor(tool, job, now);
+    // 要看是哪一条就点开。调用启动的后台工作另挂在调用下面(work-rows.ts),同理只有还在跑的才露。
+    const age = runningFor(tool, now);
     if (age === undefined) return { header, line: false, full: false, gutter: true };
     if (age >= RUNNING_ROW_DELAY_MS) return { header, line: true, full: false, gutter: true };
     return { header, line: false, full: false, gutter: true, revealIn: RUNNING_ROW_DELAY_MS - age };
@@ -699,17 +696,15 @@ function livesNow(group: Group, now: number): boolean {
 
 export function summaryFor(
   tool: object,
-  jobOf?: (member: ToolLike) => JobTiming | JobTiming[] | undefined,
+  jobOf?: (member: ToolLike) => readonly JobTiming[] | undefined,
   now = Date.now(),
 ): GroupSummary | undefined {
   const group = groupFor(tool);
   if (!group) return undefined;
   return buildGroupSummary(
     group.members.map((member) => {
-      const found = jobOf?.(member);
-      const jobs = Array.isArray(found) ? found : found ? [found] : [];
-      const job = jobs.find((job) => job.status === "running");
-      const age = runningFor(member, job, now);
+      const jobs = jobOf?.(member) ?? [];
+      const age = runningFor(member, now);
       return {
         toolName: member.toolName,
         isPartial: member.isPartial,
@@ -719,7 +714,8 @@ export function summaryFor(
         nestedFailed: member.isPartial ? 0 : nestedCallsOf(member.result?.details).filter(nestedCallFailed).length,
         jobs: jobs.map((job) => ({
           status: job.status,
-          fresh: job.status === "running" && now - (job.startTime ?? now) < RUNNING_ROW_DELAY_MS,
+          // No start time (a sub-agent): nothing to wait out.
+          fresh: job.status === "running" && job.startTime !== undefined && now - job.startTime < RUNNING_ROW_DELAY_MS,
         })),
         fresh: age !== undefined && age < RUNNING_ROW_DELAY_MS,
       };

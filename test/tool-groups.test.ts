@@ -305,19 +305,18 @@ test("a quick call never pops out from under the summary", (t) => {
   ]);
 });
 
-test("a background job gets its row after its first second, and only while running", () => {
+test("work a call launched spins the group only after its first second, and only while running", () => {
   resetGroups();
   const [a, start] = [tool("bash"), tool("process")];
   const transcript: Entry[] = [boundary(), a, carrier(start), start];
   frame(transcript);
   const now = 50_000;
-  const job = (startTime: number, status: "running" | "killed" | "failed" = "running") => ({ status, startTime });
-  assert.equal(planFor(start, false, job(now - 200), now).line, false, "just started");
-  assert.equal(planFor(start, false, job(now - 1200), now).line, true);
-  assert.equal(planFor(start, false, job(now - 600, "killed"), now).line, false, "stopped within the second: never shown");
-  assert.equal(planFor(start, false, job(now - 600, "failed"), now).line, false, "a stopped job folds; the count keeps it");
-  assert.equal(summaryFor(a, () => job(now - 200), now)?.jobsRunning, 0);
+  const job = (startTime: number, status: "running" | "stopped" | "failed" = "running") => [{ status, startTime }];
+  assert.equal(planFor(start, false, now).line, false, "the call that launched it folds like any other");
+  assert.equal(summaryFor(a, () => job(now - 200), now)?.jobsRunning, 0, "just started");
   assert.equal(summaryFor(a, () => job(now - 1200), now)?.jobsRunning, 2);
+  assert.equal(summaryFor(a, () => job(now - 600, "stopped"), now)?.jobsRunning, 0);
+  assert.equal(summaryFor(a, () => job(now - 600, "failed"), now)?.failed, 2, "a failure counts as its call's");
 });
 
 test("a failed call folds like any other: the count carries it, the row waits in level 1", () => {

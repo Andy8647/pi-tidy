@@ -10,7 +10,6 @@ import { clipToWidth, visibleText } from "../draw/frame-draw.ts";
 import { toolKindIcon } from "../draw/icons.ts";
 import { paint } from "../draw/paint.ts";
 import type { ThemeLike } from "../theme-access.ts";
-import type { JobState } from "./background-jobs.ts";
 import { nestedBreakdown, type GroupSummary } from "./tool-groups.ts";
 import { nestedCallFailed, nestedCallsOf } from "./nested-calls.ts";
 
@@ -45,11 +44,9 @@ export interface LineOptions {
   thinkingColor?: string;
   /** The pointer is on this row: the glyph turns solid, a tool row gains a `›`. */
   hovered?: boolean;
-  /** Group line: the glyph for running background jobs. Tool line: this job's.
+  /** Group line: the glyph for running background work.
    *  Thought line: replaces the brain while the run is still arriving. */
   spinner?: string;
-  /** Tool line only: the background job this call started. */
-  job?: JobState;
   /**
    * Tool line only: pad the metrics into columns so a group's rows line up
    * (`1 line` under `12 lines`, both durations ending at the same cell) and
@@ -335,34 +332,8 @@ export function summarizeArgs(toolName: string, args: unknown, maxWidth = DEFAUL
   return text ? `${clipToWidth(text, maxWidth, "…")}${suffix}` : "";
 }
 
-/** `running 12s · READY matched` / `exited 0 · 20s` / `killed SIGTERM · 3s` */
-export function describeJob(job: JobState, now = Date.now()): string {
-  const end = job.status === "running" ? now : job.endTime;
-  const took = job.startTime !== undefined && end !== undefined ? formatElapsed(end - job.startTime) : "";
-  const parts: string[] = [];
-  switch (job.status) {
-    case "running":
-      parts.push(took ? `running ${took}` : "running");
-      break;
-    case "done":
-      parts.push(`exited ${job.exitCode ?? 0}`);
-      break;
-    case "failed":
-      parts.push(typeof job.exitCode === "number" ? `exit ${job.exitCode}` : "failed");
-      break;
-    case "killed":
-      parts.push(job.signal ? `killed ${job.signal}` : "killed");
-      break;
-    case "gone":
-      return "not running";
-  }
-  if (job.status !== "running" && took) parts.push(took);
-  if (job.note) parts.push(job.note);
-  return parts.join(" · ");
-}
-
 /** Whole seconds, then minutes: `12s`, `3m05s`, `1h02m`. */
-function formatElapsed(ms: number): string {
+export function formatElapsed(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return "";
   const seconds = Math.round(ms / 1000);
   if (seconds < 60) return `${seconds}s`;
@@ -402,8 +373,7 @@ export function commandColumn(tool: ToolLike, options: LineOptions = {}): number
 
 /** The call's row, and a second one under it when it is allowed one and has more to say. */
 export function formatToolRows(tool: ToolLike, theme: ThemeLike, options: LineOptions = {}): string[] {
-  const { icons = true, job, width } = options;
-  if (job) return [formatJobLine(tool, job, theme, icons, options.spinner, options.align)];
+  const { icons = true, width } = options;
   const { isPartial } = tool;
   const isError = !isPartial && tool.result?.isError === true;
   // A silent failure keeps its red glyph and drops the rest to `dim`: it is
@@ -654,21 +624,5 @@ export function previewText(text: string, maxWidth: number, tail = false): strin
 
 /** Cells `groupGutter` takes. */
 export const GUTTER_CELLS = 2;
-
-/** A call that started a background job: the row tracks the job, not the call. */
-export function formatJobLine(tool: ToolLike, job: JobState, theme: ThemeLike, icons: boolean, spinner = "◐", align?: LineOptions["align"]): string {
-  const status =
-    job.status === "running"
-      ? theme.fg("accent", spinner)
-      : job.status === "done"
-        ? theme.fg("success", "✓")
-        : job.status === "failed"
-          ? theme.fg("error", "✗")
-          : theme.fg("muted", "⊘");
-  const icon = icons ? `${toolKindIcon(tool.toolName)} ` : "";
-  const name = inToolColor(theme, tool.toolName, `${icon}${tool.toolName}`);
-  const color = job.status === "failed" ? "error" : job.status === "running" ? "warning" : "muted";
-  return `${rowHead(status, name, tool.toolName, align)}${theme.fg("toolOutput", ` ${job.name.replace(/\s+/g, " ")}`)}  ${theme.fg(color, describeJob(job).replace(/\s+/g, " "))}`;
-}
 
 export { formatDuration };

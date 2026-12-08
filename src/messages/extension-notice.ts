@@ -19,7 +19,7 @@
  * - billion-context sends `billion-context:delegate-notification` when a
  *   background `acp_delegate` run ends (with `pi.subagents.notifyStructured`
  *   on): `details.runs` carries each run's id, status and, when known, its
- *   agent and the tool call that launched it (see delegate-notices.ts).
+ *   agent and the tool call that launched it (see launched-work.ts).
  */
 
 export type NoticeTone = "success" | "error" | "warning";
@@ -70,6 +70,11 @@ const STATUS_TONES: Record<string, NoticeTone> = {
   progress_update: "warning",
   cancelled: "warning",
 };
+
+/** How a status word reads: `failed` is an error, `cancelled` a warning. */
+export function toneOfStatus(status: string): NoticeTone | undefined {
+  return STATUS_TONES[status];
+}
 
 /** Fields a notice may carry the subject of, in the order worth trying. */
 const NAME_FIELDS = ["agent", "childKey", "workflowKey", "runId"];

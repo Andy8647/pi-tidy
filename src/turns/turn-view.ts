@@ -9,12 +9,11 @@ import { FRAME_PADDING_Y, GAP_PART, GAP_RUN } from "../draw/rhythm.ts";
 import { optionsRevision, tidyEnabled } from "../live.ts";
 import { claimHover, hoverBand, isRowHovered, requestHoverRender } from "../hover.ts";
 import { getTheme, type ThemeLike } from "../theme-access.ts";
-import { jobNoteCount } from "../tools/background-jobs.ts";
+import { workIn, workStamp, type LaunchedWork } from "../tools/launched-work.ts";
 import { toolKindName } from "../tools/tool-groups.ts";
 import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics } from "./turn-state.ts";
 import { closeThinking } from "../tools/tool-group-view.ts";
 import { toolColor } from "../tools/tool-lines.ts";
-import { delegateCounts, delegateRevision } from "./delegate-notices.ts";
 
 const NATIVE_VIEW = Symbol.for("pi-toolbox:message-view");
 export const TURN_LAYOUT = Symbol.for("pi-tidy:turn-layout");
@@ -107,31 +106,27 @@ export function summaryLine(turn: Turn, theme: ThemeLike, width: number, hovered
   const tick = turn.outcome === "running" ? Math.floor(now / 500) : 0;
   const isFolded = folded(turn);
   const color = turnOptions.get().assistantColor;
-  // A job's notifications hang on rows inside its group. Folded, those rows are
-  // not drawn at all, so the count is the only sign they arrived.
-  const notes = isFolded ? noteTotal(turn) : 0;
-  // A sub-agent's notice arrives long after its turn settled, without touching it.
-  const delegates = delegateRevision();
+  // The work this turn's calls launched reports long after the turn settled,
+  // without touching it: its records' versions, summed, say when it moved.
+  const delegates = workStamp(turn.tools.keys());
   const cached = summaryCache.get(turn);
   // The tool colours the icons wear arrive with a reload, and every reload bumps this.
   const revision = optionsRevision();
-  if (cached && cached.version === turn.version && cached.tick === tick && cached.width === width && cached.hovered === hovered && cached.folded === isFolded && cached.color === color && cached.notes === notes && cached.delegates === delegates && cached.revision === revision) {
+  if (cached && cached.version === turn.version && cached.tick === tick && cached.width === width && cached.hovered === hovered && cached.folded === isFolded && cached.color === color && cached.delegates === delegates && cached.revision === revision) {
     return cached.line;
   }
-  const line = buildSummaryLine(turn, theme, width, hovered, now, notes);
-  summaryCache.set(turn, { version: turn.version, tick, width, hovered, folded: isFolded, color, notes, delegates, revision, line });
+  const line = buildSummaryLine(turn, theme, width, hovered, now);
+  summaryCache.set(turn, { version: turn.version, tick, width, hovered, folded: isFolded, color, delegates, revision, line });
   return line;
 }
-const summaryCache = new WeakMap<Turn, { version: number | undefined; tick: number; width: number; hovered: boolean; folded: boolean; color: string; notes: number; delegates: number; revision: number; line: string }>();
+const summaryCache = new WeakMap<Turn, { version: number | undefined; tick: number; width: number; hovered: boolean; folded: boolean; color: string; delegates: number; revision: number; line: string }>();
 
-/** Everything the turn's own calls' jobs have reported, as one number. */
-function noteTotal(turn: Turn): number {
-  let total = 0;
-  for (const id of turn.tools.keys()) total += jobNoteCount(id);
-  return total;
+/** `1 job`, `2 sub-agents`. */
+function plural(count: number, kind: LaunchedWork["kind"]): string {
+  return `${count} ${kind}${count === 1 ? "" : "s"}`;
 }
 
-function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: boolean, now = Date.now(), notes = 0): string {
+function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: boolean, now = Date.now()): string {
   const store = turnStore.get();
   const total = turn.startedAt === undefined ? undefined : (turn.endedAt ?? now) - turn.startedAt;
   const state = turn.outcome;
@@ -156,20 +151,24 @@ function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: 
     const nestedFailed = [...turn.tools.values()].reduce((sum, tool) => sum + (tool.nestedFailed ?? 0), 0);
     if (nestedFailed) add(theme.fg("error", `${nestedFailed} nested failed`));
   }
-  // Background sub-agents this turn launched, as their notices reported them
-  // (delegate-notices.ts). A failure goes with the other failures: early on the
-  // line, so a narrow row clips the counts after it first.
-  const delegates = delegateCounts(turn);
-  if (delegates.failed) add(theme.fg("error", `${delegates.failed} sub-agent${delegates.failed === 1 ? "" : "s"} failed`));
+  // Work this turn's calls launched (launched-work.ts), as it reported back.
+  // A failure goes with the other failures, open or folded: it may arrive long
+  // after the call's group settled, and early on the line a narrow row clips the
+  // counts after it first.
+  const work = workIn(turn.tools.keys());
+  for (const kind of ["job", "sub-agent"] as const) {
+    const failed = work.filter((each) => each.kind === kind && each.status === "failed").length;
+    if (failed) add(theme.fg("error", `${plural(failed, kind)} failed`));
+  }
   // The glyph is the one the reply's border uses, so both lines name the same vendor.
   const answer = turn.messages.get(turn.final ?? turn.lastAssistant ?? "");
   const llm = `LLM ${duration(store.llmTime(turn, now))}`;
   add(theme.fg("muted", llm), theme.fg("muted", `${providerIcon(answer?.provider)} ${llm}`));
   add(theme.fg("muted", `tools ${duration(store.toolTime(turn, now))}`));
-  const ended = [
-    delegates.completed ? `${delegates.completed} completed` : "",
-    delegates.other ? `${delegates.other} cancelled` : "",
-  ].filter(Boolean);
+  const agents = work.filter((each) => each.kind === "sub-agent");
+  const completed = agents.filter((each) => each.status === "done").length;
+  const other = agents.filter((each) => each.status === "stopped" || each.status === "gone").length;
+  const ended = [completed ? `${completed} completed` : "", other ? `${other} cancelled` : ""].filter(Boolean);
   if (ended.length) add(theme.fg("muted", `sub-agents ${ended.join(", ")}`));
   // Open, the group headers below already count the calls.
   if (folded(turn)) {
@@ -193,6 +192,8 @@ function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: 
       const words = theme.fg("muted", `${name}×${count}${inside}`);
       add(words, `${paint(theme, toolColor(name), toolKindIcon(name))} ${words}`);
     }
+    // A job's matched lines hang on its row, which a folded turn does not draw.
+    const notes = work.reduce((sum, each) => sum + (each.kind === "job" ? each.lines?.length ?? 0 : 0), 0);
     if (notes) add(theme.fg("muted", `${notes} matched`));
   }
   const separator = theme.fg("muted", " · ");
