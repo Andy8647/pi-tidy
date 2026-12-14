@@ -4,6 +4,14 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A run that pi started without a message of yours, for example for a background job's notice or a scheduled task,
+  opened to an empty line. Its calls had joined the tool group of the run before it, and that group stays folded. The
+  run's first step now starts a group of its own, so opening the run shows its calls.
+
 ## [0.14.0] - 2026-12-08
 
 ### Added
