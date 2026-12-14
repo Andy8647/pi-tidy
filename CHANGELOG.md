@@ -4,6 +4,15 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- A folded run showed no reply when its answer was followed by a step that only calls a tool, such as a task-list
+  update. The reply is now the run's last words: a step with no text after them does not hide them.
+- Words written beside a call that ends the run (pi-goal's `goal_wait`, `goal_complete` and `goal_blocked`) are now
+  the run's reply. Before, a folded run that ended this way hid them.
+
 ## [0.14.2] - 2026-12-15
 
 ### Added

@@ -176,3 +176,38 @@ test("legacy sessions keep missing timing unknown rather than inferring it", () 
   assert.equal(store.llmTime(turn), undefined);
   assert.equal(turn.final, messageKey(final));
 });
+
+test("the reply is the run's last words: a tool-only step after the answer does not hide it", () => {
+  const store = new TurnStore();
+  store.begin(0); store.note(user(0)); store.note(reply(100, "The build passes."));
+  const turn = store.current!;
+  store.note({ ...reply(200), stopReason: "toolUse", content: [{ type: "toolCall", id: "t", name: "todo", arguments: {} }] });
+  store.settle(false, 500);
+  assert.equal(turn.final, messageKey(reply(100, "The build passes.")));
+});
+
+test("words written beside a call that ends the run are its reply; beside any other call they are not", () => {
+  const store = new TurnStore();
+  const beside = (timestamp: number, name: string): TurnMessage => ({ ...reply(timestamp, "All checks pass."), stopReason: "toolUse",
+    content: [{ type: "text", text: "All checks pass." }, { type: "toolCall", id: `c${timestamp}`, name, arguments: {} }] });
+  for (const name of ["goal_wait", "goal_complete", "goal_blocked"]) {
+    store.begin(0); store.note(user(0)); store.note(beside(100, name));
+    const turn = store.current!;
+    store.settle(false, 500);
+    assert.equal(turn.final, messageKey(beside(100, name)), name);
+  }
+  store.begin(1000); store.note(user(1000)); store.note(beside(1100, "read"));
+  const reading = store.current!;
+  store.settle(false, 1500);
+  assert.equal(reading.final, undefined, "words before an ordinary call are a step, not the reply");
+});
+
+test("a run that failed after its words shows the failure, not the words", () => {
+  const store = new TurnStore();
+  store.begin(0); store.note(user(0)); store.note(reply(100, "Starting the build."));
+  const turn = store.current!;
+  store.note({ ...reply(200), stopReason: "error", content: [] });
+  store.settle(false, 500);
+  assert.equal(turn.final, undefined, "the failed step is what a folded run shows");
+});
+

@@ -120,6 +120,7 @@ function add(turn: Turn, key: string, message: TurnMessage): void {
     });
   }
 }
+const RUN_ENDING = /^goal_(?:wait|complete|blocked)$/;
 function finishText(turn: Turn): void {
   turn.version = (turn.version ?? 0) + 1;
   const last = turn.lastAssistant && turn.messages.get(turn.lastAssistant);
@@ -128,7 +129,17 @@ function finishText(turn: Turn): void {
     else if (last.stopReason === "aborted") turn.outcome = "interrupted";
     else if (last.stopReason === "length") turn.outcome = "incomplete";
   }
-  turn.final = last && hasText(last) && !last.content.some((block: any) => block.type === "toolCall") ? turn.lastAssistant : undefined;
+  // The reply is the run's last words: a later tool-only step (a task-list update) must not hide it.
+  // Words beside a call that ends the run (pi-goal's goal_wait, goal_complete, goal_blocked) count too.
+  // A run that failed after its words shows the failure, not the words before it.
+  let words: string | undefined;
+  for (const [key, message] of turn.messages) if (message.role === "assistant" && hasText(message)) words = key;
+  const said = words === undefined ? undefined : turn.messages.get(words);
+  const calls = said?.content.filter((block: any) => block.type === "toolCall") ?? [];
+  const isLast = words === turn.lastAssistant;
+  const failed = !isLast && !!last && ["error", "aborted", "length"].includes(last.stopReason ?? "");
+  const ending = calls.length > 0 && isLast && calls.every((block: any) => RUN_ENDING.test(block.name));
+  turn.final = words !== undefined && !failed && (calls.length === 0 || ending) ? words : undefined;
 }
 
 /** Session-scoped state; messages and tools bind once, not by render order. */
