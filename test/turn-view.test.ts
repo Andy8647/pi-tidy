@@ -700,6 +700,20 @@ test("rhythm: a row after your message, none between a folded summary and the re
   assert.ok(rule > reply && rows[rule]!.endsWith("┤"), `a code block still meets both edges:\n${rows.join("\n")}`);
 });
 
+test("rhythm: foldedReplyGap puts one blank row between a folded summary and its reply", () => {
+  const { chat } = fixture();
+  turnOptions.set({ ...turnOptions.get(), replyStyle: "frame", foldedReplyGap: true });
+  try {
+    const rows = frame(chat);
+    const summary = rows.findIndex((line) => line.includes("took"));
+    const reply = rows.findIndex((line) => line.includes("claude-sonnet-4-5"));
+    assert.equal(rows[summary + 1], "", `a blank row under the summary:\n${rows.join("\n")}`);
+    assert.equal(reply, summary + 2, `then the reply:\n${rows.join("\n")}`);
+  } finally {
+    turnOptions.set({ ...turnOptions.get(), foldedReplyGap: false });
+  }
+});
+
 test("rhythm: a run nothing of yours started stands two rows clear of the one before", () => {
   const { chat } = fixture("afterRun", true, false, true, false);
   const rows = frame(chat);
