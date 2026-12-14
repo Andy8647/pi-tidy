@@ -104,7 +104,7 @@ export interface TidyConfig {
   dedupeErrors: boolean;
   /** Fold an extension's info notice (`ctx.ui.notify`) into the run it arrived in. Warnings and errors keep their rows. */
   foldNotices: boolean;
-  /** `customType`s of extension messages that fold into their run; `"*"` for every one. */
+  /** `customType`s of extension messages that fold into their run. */
   foldMessages: string[];
   /** Patterns (JavaScript regex source): a user message that matches one folds into its run. */
   foldPrompts: string[];

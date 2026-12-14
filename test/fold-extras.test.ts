@@ -5,8 +5,8 @@ import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { visibleText } from "../src/draw/frame-draw.ts";
 import { tidyEnabled } from "../src/live.ts";
 import { getTheme } from "../src/theme-access.ts";
-import { extraCounts, foldExtrasOptions, installFoldExtras, promptPatterns } from "../src/turns/turn-extras.ts";
-import { TurnStore, turnFor, turnOptions, turnStore, TURN_ENTRY, type Turn } from "../src/turns/turn-state.ts";
+import { extraCounts, foldExtrasOptions, installFoldExtras, promptPatterns, watchInput } from "../src/turns/turn-extras.ts";
+import { messageKey, TurnStore, turnFor, turnOptions, turnStore, TURN_ENTRY, type Turn } from "../src/turns/turn-state.ts";
 import { hasProcess, summaryLine } from "../src/turns/turn-view.ts";
 
 initTheme("dark");
@@ -19,16 +19,34 @@ const W = 80;
 const proto: any = (InteractiveMode as any).prototype;
 const realAdd = proto.addMessageToChat;
 const realNotify = proto.showExtensionNotify;
+/** Every render of a message's own component, in order: tool grouping reads boundaries from them. */
+const drawn: string[] = [];
 proto.addMessageToChat = function (this: any, message: any) {
   this.chatContainer.addChild(new Spacer(1));
-  this.chatContainer.addChild(new Text(`MESSAGE ${message.customType ?? message.role}`, 0, 0));
+  const text = new Text(`MESSAGE ${message.customType ?? message.role}`, 0, 0);
+  const render = text.render.bind(text);
+  text.render = (width: number) => { drawn.push(`MESSAGE ${message.customType ?? message.role}`); return render(width); };
+  this.chatContainer.addChild(text);
 };
 proto.showExtensionNotify = function (this: any, message: string) {
-  this.chatContainer.addChild(new Spacer(1));
-  this.chatContainer.addChild(new Text(message, 1, 0));
+  this.showStatus(message);
+};
+// pi's own `showStatus`: when the chat ends with the status row it added last, it rewrites
+// that row in place instead of adding one.
+const realStatus = proto.showStatus;
+proto.showStatus = function (this: any, message: string) {
+  const children = this.chatContainer.children;
+  if (this.lastStatusText && children.at(-1) === this.lastStatusText && children.at(-2) === this.lastStatusSpacer) {
+    this.lastStatusText.setText(message);
+    return;
+  }
+  this.lastStatusSpacer = new Spacer(1);
+  this.lastStatusText = new Text(message, 1, 0);
+  this.chatContainer.addChild(this.lastStatusSpacer);
+  this.chatContainer.addChild(this.lastStatusText);
 };
 installFoldExtras();
-test.after(() => { proto.addMessageToChat = realAdd; proto.showExtensionNotify = realNotify; });
+test.after(() => { proto.addMessageToChat = realAdd; proto.showExtensionNotify = realNotify; proto.showStatus = realStatus; });
 
 const user = { role: "user", timestamp: 1000, content: "Check the build" };
 const answer = { role: "assistant", provider: "openai", model: "test", timestamp: 1100, durationMs: 10, stopReason: "stop", content: [{ type: "text", text: "Done" }] };
@@ -68,7 +86,7 @@ test("a listed message folds into its run and is counted; other messages keep th
   assert.deepEqual(extraCounts(turn), { notices: 0, messages: 1, prompts: 0 });
   assert.match(visibleText(summaryLine(turn, getTheme()!, 200, false, 2000)), /1 message\b/);
   turn.open = true;
-  assert.match(rows(mode), /MESSAGE background-task-notification/, "open, it draws where it arrived");
+  assert.match(rows(mode), /│MESSAGE background-task-notification/, "open, it draws where it arrived, on the run's line");
 });
 
 test("an extension's prompt folds into the run it starts; your own message does not", () => {
@@ -110,7 +128,7 @@ test("off by default, and with turn folding off nothing moves", () => {
     mode.showExtensionNotify("💾 saved", "info");
   });
   assert.match(rows(mode), /background-task-notification[\s\S]*saved/);
-  mode = setup({ notices: true, messages: ["*"] }, "off");
+  mode = setup({ notices: true, messages: ["background-task-notification"] }, "off");
   run(mode, (store) => {
     store.note(card as any, true); mode.addMessageToChat(card);
     mode.showExtensionNotify("💾 saved", "info");
@@ -119,7 +137,7 @@ test("off by default, and with turn folding off nothing moves", () => {
 });
 
 test("a reloaded session's extension message joins the run of the message before it", () => {
-  setup({ messages: ["*"] });
+  setup({ messages: ["scheduled-task"] });
   const store = turnStore.get();
   store.restore([
     { type: "message", message: user },
@@ -146,3 +164,132 @@ test("a message an extension sends between runs folds into the run that just end
   assert.equal(extraCounts(turn).messages, 2);
   assert.doesNotMatch(rows(mode), /background-task-notification/);
 });
+
+test("a folded notice gets a row of its own: it neither takes over pi's status row nor swallows pi's next one", () => {
+  const mode = setup({ notices: true });
+  const turn = run(mode, () => {
+    mode.showStatus("Thinking level: high");
+    mode.showExtensionNotify("💾 Memory auto-reviewed and updated", "info");
+    mode.showStatus("Thinking level: low");
+  });
+  const text = rows(mode);
+  assert.match(text, /Thinking level: high/, "pi's status row before the notice is not rewritten");
+  assert.match(text, /Thinking level: low/, "pi's status row after the notice draws");
+  assert.doesNotMatch(text, /Memory auto-reviewed/, "the notice folds");
+  assert.equal(extraCounts(turn).notices, 1);
+});
+
+test("turning foldNotices off draws earlier notices again and stops counting them", () => {
+  const mode = setup({ notices: true });
+  const turn = run(mode, () => { mode.showExtensionNotify("💾 Memory auto-reviewed and updated", "info"); });
+  assert.doesNotMatch(rows(mode), /Memory auto-reviewed/);
+  foldExtrasOptions.set({ ...foldExtrasOptions.get(), notices: false });
+  assert.match(rows(mode), /Memory auto-reviewed/, "the notice draws without a rebuild");
+  assert.equal(extraCounts(turn).notices, 0);
+  assert.doesNotMatch(visibleText(summaryLine(turn, getTheme()!, 200, false, 2000)), /notice/);
+});
+
+test("turning a message type off draws its earlier messages again", () => {
+  const mode = setup({ messages: ["background-task-notification"] });
+  const turn = run(mode, (store) => { store.note(card as any, true); mode.addMessageToChat(card); });
+  assert.doesNotMatch(rows(mode), /background-task-notification/);
+  foldExtrasOptions.set({ ...foldExtrasOptions.get(), messages: [] });
+  assert.match(rows(mode), /MESSAGE background-task-notification/);
+  assert.equal(extraCounts(turn).messages, 0);
+});
+
+test("a message pi does not draw (display: false) is not counted, live or reloaded", () => {
+  setup({ messages: ["background-task-notification"] });
+  const hidden = { ...card, timestamp: 1250, display: false };
+  const store = turnStore.get();
+  store.begin(900);
+  for (const message of [user, answer, hidden]) store.note(message as any, true);
+  store.settle(false, 1500);
+  assert.equal(extraCounts(turnFor(answer as any)!).messages, 0);
+  store.restore([
+    { type: "message", message: user },
+    { type: "message", message: answer },
+    { type: "custom_message", customType: "background-task-notification", content: "x", display: false, timestamp: new Date(1234).toISOString() },
+    { type: "custom", customType: TURN_ENTRY, data: { keys: ["user:1000::", "assistant:1100:openai:test"], startedAt: 900, endedAt: 1500, outcome: "completed" } },
+  ]);
+  assert.equal(extraCounts(turnFor(answer as any)!).messages, 0);
+});
+
+test("a listed message that names the call it reports on is left to that call", () => {
+  setup({ messages: ["my-jobs"] });
+  const report = { role: "custom", customType: "my-jobs", timestamp: 1260, content: "fixture build failed", display: true,
+    details: { backgroundJob: { toolCallId: "call-1", id: "job-1", status: "failed", exitCode: 3 } } };
+  const store = turnStore.get();
+  store.begin(900);
+  for (const message of [user, answer, report]) store.note(message as any, true);
+  store.settle(false, 1500);
+  assert.equal(extraCounts(turnFor(answer as any)!).messages, 0);
+});
+
+test("a folded prompt still runs its own render, so tool grouping sees the run's boundary", () => {
+  const mode = setup({ prompts: ["^Continue the active /goal"] });
+  run(mode, () => {});
+  const store = turnStore.get();
+  store.begin(1900);
+  store.note(goal as any, true); mode.addMessageToChat(goal);
+  store.settle(false, 2200);
+  drawn.length = 0;
+  assert.doesNotMatch(rows(mode), /MESSAGE user[\s\S]*MESSAGE user/, "folded, the prompt draws nothing");
+  assert.equal(drawn.filter((row) => row === "MESSAGE user").length, 2, "both user messages rendered, the hidden prompt too");
+});
+
+test("an idle notice joins the run before it only until you press Enter", () => {
+  let press: ((data: string) => undefined) | undefined;
+  watchInput({ onTerminalInput: (handler) => { press = handler; } });
+  const mode = setup({ notices: true });
+  const turn = run(mode, () => {});
+  mode.showExtensionNotify("💾 Memory auto-reviewed and updated", "info");
+  press!("\r");
+  mode.showExtensionNotify("pi-tidy: saved", "info");
+  const text = rows(mode);
+  assert.doesNotMatch(text, /Memory auto-reviewed/, "before Enter, it folds into the run that ended");
+  assert.match(text, /pi-tidy: saved/, "after Enter, a command's feedback keeps its row");
+  assert.equal(extraCounts(turn).notices, 1);
+});
+
+test("two notices in a row keep their own text, even when pi builds the rows later", () => {
+  const mode = setup({ notices: false });
+  // pi's real status row reads its text from the mode when it first draws.
+  mode.showStatus = function (this: any, message: string) {
+    this.lastStatusMessage = message;
+    const row: any = new Text("", 1, 0);
+    row.build = () => this.lastStatusMessage;
+    const render = row.render.bind(row);
+    row.render = (width: number) => { row.setText(row.build()); return render(width); };
+    this.chatContainer.addChild(new Spacer(1));
+    this.chatContainer.addChild(row);
+  };
+  mode.lastStatusMessage = "";
+  foldExtrasOptions.set({ ...foldExtrasOptions.get(), notices: true });
+  run(mode, () => {
+    mode.showExtensionNotify("first notice", "info");
+    mode.showExtensionNotify("second notice", "info");
+  });
+  turnFor(answer as any)!.open = true;
+  const text = rows(mode);
+  assert.match(text, /first notice/);
+  assert.match(text, /second notice/);
+});
+
+test("on reload, the message that woke a run belongs to that run", () => {
+  setup({ messages: ["background-task-notification"] });
+  const woke = { ...card, timestamp: 1600 };
+  const second = { ...answer, timestamp: 1700 };
+  const store = turnStore.get();
+  store.restore([
+    { type: "message", message: user },
+    { type: "message", message: answer },
+    { type: "custom", customType: TURN_ENTRY, data: { keys: [messageKey(user as any), messageKey(answer as any)], startedAt: 900, endedAt: 1500, outcome: "completed" } },
+    { type: "custom_message", customType: woke.customType, content: woke.content, display: true, timestamp: new Date(1600).toISOString() },
+    { type: "message", message: second },
+    { type: "custom", customType: TURN_ENTRY, data: { keys: [messageKey(woke as any), messageKey(second as any)], startedAt: 1550, endedAt: 1800, outcome: "completed" } },
+  ]);
+  assert.equal(extraCounts(turnFor(answer as any)!).messages, 0, "not the run before it");
+  assert.equal(extraCounts(turnFor(second as any)!).messages, 1, "the run it woke");
+});
+

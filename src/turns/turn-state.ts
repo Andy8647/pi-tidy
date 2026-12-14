@@ -335,15 +335,16 @@ export class TurnStore {
     this.last = undefined;
     this.pendingLlmAt = undefined;
     let legacy: Turn | undefined;
-    // A custom message is a `custom_message` entry, not a `message` one: it joins the
-    // run of the message before it once every run is rebuilt (see the end).
-    const customs: Array<{ key: string; message: TurnMessage; after?: string }> = [];
+    // A custom message is a `custom_message` entry, not a `message` one. A saved run that
+    // names it takes it, as the live run did; any other joins the run of the message before
+    // it once every run is rebuilt (see the end).
+    const customs = new Map<string, { message: TurnMessage; after?: string }>();
     let previous: string | undefined;
     for (const entry of entries) {
       if (entry.type === "custom_message") {
-        const message = { role: "custom", customType: entry.customType, content: entry.content, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
+        const message = { role: "custom", customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
         const key = messageKey(message);
-        if (key) customs.push({ key, message, after: previous });
+        if (key) customs.set(key, { message, after: previous });
       } else if (entry.type === "message") {
         const message = entry.message as TurnMessage;
         const key = messageKey(message);
@@ -368,7 +369,7 @@ export class TurnStore {
         // and it cannot be handed to the runs that time was split between.
         const segments: Turn[] = [newTurn(saved.startedAt)];
         for (const key of saved.keys) {
-          const message = this.byMessage.get(key)?.messages.get(key);
+          const message = this.byMessage.get(key)?.messages.get(key) ?? customs.get(key)?.message;
           if (!message) continue;
           const last = segments[segments.length - 1]!;
           if (message.role === "user" && last.firstAssistant !== undefined) {
@@ -390,7 +391,8 @@ export class TurnStore {
         legacy = undefined;
       }
     }
-    for (const { key, message, after } of customs) {
+    for (const [key, { message, after }] of customs) {
+      if (this.byMessage.has(key)) continue;
       const turn = after ? this.byMessage.get(after) : undefined;
       if (!turn) continue;
       add(turn, key, message);
