@@ -32,7 +32,7 @@
  */
 
 import type { WorkStatus } from "./launched-work.ts";
-import { agentRunning, groupOpen } from "../live.ts";
+import { agentRunning, groupOpen, liveSlot } from "../live.ts";
 import { nestedCallFailed, nestedCallsOf } from "./nested-calls.ts";
 
 export interface GroupMember {
@@ -287,9 +287,10 @@ const PINNED: ViewPlan = { header: null, line: false, full: true, gutter: false 
 export interface CarrierPlan {
   /** The group summary line, drawn above the rows (`▾` once open). */
   header: "closed" | "open" | null;
-  /** This step's thinking is arriving right now: a sliding row, and the
-   * summary spins. False the moment the tokens stop, whatever pi's flag says. */
+  /** The summary spins while the step is thinking. */
   live: boolean;
+  /** Time in an explicitly open thought whose preview is quiet. */
+  elapsedMs?: number;
   /** Ms until `live` times out on its own — the caller schedules a repaint. */
   settlesIn?: number;
   /** This render changed what the summary line says (runs counted): it was
@@ -360,9 +361,8 @@ const newGroup = (): Group => ({
 });
 
 /**
- * How long a thinking run still counts as live after its last token. pi repaints
- * on every delta, so this only has to bridge the gap between two tokens; past it
- * the run has stalled and the row (and the spinner) must stop by itself.
+ * How long to keep sliding the preview after the last token. Without an
+ * explicit open thought, this also bounds the lifetime of the spinner.
  */
 export const THOUGHT_LIVE_MS = 1500;
 
@@ -453,6 +453,10 @@ export function noteBoundary(component: object): void {
   current = group;
 }
 
+// The UI and the extension receive separate snapshots of the same step.
+// Keep only its key and clock across /reload, never the message or its text.
+export const streamedThought = liveSlot<{ key?: string; startedAt?: number }>("streamed-thought", {});
+
 /**
  * A run that starts without a message of yours (a job's notice, a scheduled task)
  * has no boundary in front of its first call, so its calls would join the group of
@@ -469,9 +473,8 @@ export function noteRunStart(component: object): void {
 }
 
 /**
- * Per-message thinking growth. A run is live when its text grew inside the last
- * `THOUGHT_LIVE_MS`; that is the one signal which cannot lie, because pi's
- * private `isStreaming` flag is not guaranteed to be settled when a step ends.
+ * Per-message thinking growth. Older streams without thinking events still
+ * use this window: pi's private isStreaming flag alone can stay true.
  *
  * Keyed by the message, not by a group: the same run is drawn in two places —
  * a carrier's `🧠` row inside a group, and a message's own label outside one —
@@ -490,16 +493,16 @@ export function noteThinking(component: object, runs: readonly string[], now = D
   thoughtGrowth.set(component, growth);
 }
 
-/**
- * Whether this message's thinking is still arriving: the run is open, the
- * message is still streaming, and its text grew inside the window.
- */
-export function thinkingState(component: object, now = Date.now()): { live: boolean; settlesIn?: number } {
+/** A summary can go quiet long before the provider closes the thought. */
+export function thinkingState(component: object, now = Date.now()): { live: boolean; settlesIn?: number; elapsedMs?: number } {
+  if (!agentRunning.get() || (component as { isStreaming?: boolean }).isStreaming !== true) return { live: false };
+  const stream = streamedThought.get();
+  const tracked = stream.key !== undefined && stream.key === messageKeyOf(component);
+  if (tracked && stream.startedAt === undefined) return { live: false };
   const at = thoughtGrowth.get(component)?.at;
-  if (at == null || !agentRunning.get()) return { live: false };
-  if ((component as { isStreaming?: boolean }).isStreaming !== true) return { live: false };
-  if (now - at >= THOUGHT_LIVE_MS) return { live: false };
-  return { live: true, settlesIn: Math.max(0, THOUGHT_LIVE_MS - (now - at)) };
+  if (at != null && now - at < THOUGHT_LIVE_MS) return { live: true, settlesIn: THOUGHT_LIVE_MS - (now - at) };
+  if (tracked && stream.startedAt !== undefined) return { live: true, elapsedMs: now - stream.startedAt };
+  return { live: false };
 }
 
 export function thinkingLive(component: object, now = Date.now()): boolean {
@@ -566,6 +569,7 @@ export function carrierPlan(component: object, input: CarrierInput = {}): Carrie
     header: owns ? "open" : null,
     live,
     settlesIn: thought.settlesIn,
+    elapsedMs: thought.elapsedMs,
     // Folded, a step that is still thinking keeps one row: the sliding window
     // under the summary shows what it is working on without opening anything.
     // Once the tokens stop the row goes: a `thinking` line next to nothing is

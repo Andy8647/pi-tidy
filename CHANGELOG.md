@@ -4,12 +4,24 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.14.2] - 2026-12-15
 
 ### Added
 
+**A model that thinks without showing it no longer looks idle.** Some providers send only a summary of the thinking,
+and then nothing for a while. The `thinking` row used to stop moving 1.5 seconds after its last word. It now keeps
+spinning for as long as the provider has the thought open, and counts the seconds while no new words come in
+(`◐ thinking  4s · …solving the equation`). It stops when the thought ends or the reply or a call starts. This works
+with every provider that reports when a thought starts, also when the thought has no text at all.
+
+**`◐ waiting  12s` while a request has no answer yet.** A grey row above the editor, shown once a request has been
+silent for a second and gone with the first thought, word or call. It is its own state because the silence does not
+say whether the model is thinking. Nothing of it is written to the session.
+
 **`foldedReplyGap`: a blank row between a folded run's summary and its reply.** Off by default, so the reply still
-sits right under the line. Turn it on in `/tidy settings` or with `"foldedReplyGap": true`.
+sits right under the line. Turn it on in `/tidy settings` or with `"foldedReplyGap": true` (#123, thanks @oryband).
+
+- Replies from the Google AI Ultra plan (`google-ai-ultra`) carry the Google icon instead of the generic robot.
 
 ## [0.14.1] - 2026-12-15
 
