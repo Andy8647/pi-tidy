@@ -526,6 +526,8 @@ function finishReplyChip(component: any, rows: readonly string[], layout: { repl
   return paintChip(component, state, rows, theme, icons);
 }
 
+const TURN_CLOSED = Symbol.for("pi-toolbox:turn-closed");
+
 /** Decorate the existing message view, never a second markdown renderer. */
 export function presentTurn(component: any, width: number, draw: (width: number, hideThinking?: boolean) => readonly string[]): readonly string[] {
   component[LAYOUT] = undefined;
@@ -538,7 +540,11 @@ export function presentTurn(component: any, width: number, draw: (width: number,
   const closed = options.collapseTurns !== "off" && folded(turn);
   // A folded turn forgets what was open inside it: the calls (see the tool frame)
   // and the thinking runs, so reopening it starts from the rows it opened with.
-  if (closed) resetThinking(component);
+  // Only reset on the open → closed transition so manual clicks on visible
+  // thinking blocks (such as the final reply's) stick across subsequent frames.
+  const wasClosed = component[TURN_CLOSED] === true;
+  component[TURN_CLOSED] = closed;
+  if (closed && !wasClosed) resetThinking(component);
   const visible = turn.outcome === "running" ? turn.latestText : turn.final ?? failedLast(turn);
   const header = options.collapseTurns !== "off" && key === turn.firstAssistant && hasProcess(turn);
   if (closed && key !== visible && !header) return [];

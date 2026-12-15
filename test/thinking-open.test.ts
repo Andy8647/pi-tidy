@@ -68,6 +68,7 @@ function resetState(opts: { thinkingOpen?: boolean; groupOpen?: boolean; collaps
     codeBlocks: false,
     splitDiff: false,
     splitDiffMinWidth: 72,
+    foldedReplyGap: false,
   });
   patchToolBoxFrames({
     icons: true,
@@ -227,4 +228,103 @@ test("thinkingOpen: toggling live updates untouched messages immediately", () =>
 
   thinkingOpen.set(false);
   assert.ok(!renderFrames(chat).join("\n").includes("Second paragraph with the full trace details."));
+});
+
+test("thinkingOpen: a folded tool group hides its thinking until opened", () => {
+  resetState({ thinkingOpen: true, groupOpen: false, collapseTurns: "off" });
+  const chat = new Container();
+  chat.addChild(new AssistantMessageComponent({
+    role: "assistant",
+    content: [{ type: "thinking", thinking: LONG_THOUGHT }, { type: "toolCall", id: "b1", name: "bash", arguments: {} }],
+    stopReason: "toolUse",
+  } as any));
+  chat.addChild(tool("bash", "b1", { command: "ls" }));
+  chat.addChild(new AssistantMessageComponent({
+    role: "assistant",
+    content: [{ type: "thinking", thinking: "Second step thought.\n\nSecond step details." }, { type: "toolCall", id: "r1", name: "read", arguments: {} }],
+    stopReason: "toolUse",
+  } as any));
+  chat.addChild(tool("read", "r1", { path: "/tmp/config.ts" }));
+
+  const folded = renderFrames(chat).join("\n");
+  assert.ok(folded.includes("2 calls"), folded);
+  assert.ok(!folded.includes("/tmp/config.ts"), folded);
+  assert.ok(!folded.includes("Second paragraph with the full trace details."), folded);
+  assert.ok(!folded.includes("Second step details."), folded);
+
+  // Opening the group reveals both thinking blocks open.
+  clickLine(chat, (line) => line.includes("2 calls"));
+  const opened = renderFrames(chat).join("\n");
+  assert.ok(opened.includes("Second paragraph with the full trace details."), opened);
+  assert.ok(opened.includes("Second step details."), opened);
+});
+
+test("thinkingOpen: a folded turn hides intermediate thinking, while final reply thinking can still be clicked to fold", () => {
+  resetState({ thinkingOpen: true, groupOpen: false, collapseTurns: "afterRun", frameFinalReply: true });
+  const store = new TurnStore();
+  turnStore.set(store);
+
+  const user = { role: "user", content: "Inspect it", timestamp: 1000 };
+  const step1 = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    content: [{ type: "thinking", thinking: LONG_THOUGHT }, { type: "toolCall", id: "b1", name: "bash", arguments: {} }],
+    stopReason: "toolUse",
+    timestamp: 1100,
+  };
+  const step2 = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    content: [
+      { type: "thinking", thinking: "Mid-turn thought.\n\nMid-turn details." },
+      { type: "text", text: "Intermediate chatter that should stay folded." },
+      { type: "toolCall", id: "r1", name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
+    timestamp: 1300,
+  };
+  const final = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    content: [
+      { type: "thinking", thinking: "Final trace first paragraph with enough words to overflow the folded single-row preview.\n\nFinal trace unique tail." },
+      { type: "text", text: "Final answer." },
+    ],
+    stopReason: "stop",
+    timestamp: 1500,
+  };
+
+  store.begin(1000);
+  store.note(user);
+  store.note(step1);
+  store.note(step2);
+  store.note(final);
+  store.settle(false, 1600);
+
+  const chat = new Container();
+  chat.addChild(new UserMessageComponent("Inspect it"));
+  chat.addChild(new AssistantMessageComponent(step1 as any));
+  chat.addChild(tool("bash", "b1", { command: "ls" }));
+  chat.addChild(new AssistantMessageComponent(step2 as any));
+  chat.addChild(tool("read", "r1", { path: "/tmp/a.ts" }));
+  chat.addChild(new AssistantMessageComponent(final as any));
+
+  const settled = renderFrames(chat).join("\n");
+  assert.ok(settled.includes("took"), settled);
+  // Intermediate thinking, tools, and prose stay hidden while the turn is folded.
+  assert.ok(!settled.includes("Second paragraph with the full trace details."), settled);
+  assert.ok(!settled.includes("Mid-turn details."), settled);
+  assert.ok(!settled.includes("Intermediate chatter that should stay folded."), settled);
+  assert.ok(!settled.includes("/tmp/a.ts"), settled);
+  // Final reply and its thinking are visible.
+  assert.ok(settled.includes("Final trace unique tail."), settled);
+  assert.ok(settled.includes("Final answer."), settled);
+
+  // Clicking the final reply's thinking inside the folded turn folds it, and the fold sticks across frames.
+  clickLine(chat, (line) => line.includes("Final trace first paragraph"));
+  const afterFold = renderFrames(chat).join("\n");
+  assert.ok(!afterFold.includes("Final trace unique tail."), afterFold);
 });
