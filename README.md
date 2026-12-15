@@ -347,7 +347,7 @@ they arrived in. Folded, the run draws none of them and its summary counts them 
 
 | Key | Default | What it does | When it applies |
 |-----|---------|--------------|-----------------|
-| `foldNotices` | `false` | Folds an extension's info notice (`ctx.ui.notify`) into the run it arrived in, or into the run that just ended when it comes after | Needs `collapseTurns`. Warnings, errors and pi's own status rows keep their rows. Notices are not saved in the session, so a reloaded one is gone either way |
+| `foldNotices` | `false` | Folds an extension's info notice (`ctx.ui.notify`) into the run it arrived in, or into the run that just ended when it comes after, until you press Enter | Needs `collapseTurns`. Warnings, errors and pi's own status rows keep their rows. Notices are not saved in the session, so a reloaded one is gone either way |
 | `foldMessages` | `[]` | Folds extension messages of these `customType`s into their run, for example `["scheduled-task", "background-task-notification"]`. A folded message is counted, not read: a type that can report a failure folds that failure into `N messages` too | Needs `collapseTurns`. A message the model is woken by still wakes it. A message that names the call it reports on already hangs under that call, so it is not folded or counted here |
 | `foldPrompts` | `[]` | Folds a user message whose text matches one of these patterns (JavaScript regular expressions; start one with `^` to match from the start of the text), for example `["^Goal mode is active", "^Continue the active /goal", "^\\[Scheduled task "]`. A pattern that does not compile is left out | Needs `collapseTurns`. Match only what extensions send: a pattern that matches your own messages folds them too |
 

@@ -8,15 +8,16 @@ What changed in each released version of pi-tidy (published as
 
 ### Added
 
-**What other extensions add to a run can fold into it.** Three new settings, all off by default: `foldNotices` folds
-an extension's info notice (`💾 Memory auto-reviewed and updated`), `foldMessages` folds extension messages of the
+**What other extensions add to a run can fold into it.** Three new settings, all off by default: `foldNotices` folds an
+extension's info notice (`💾 Memory auto-reviewed and updated`), `foldMessages` folds extension messages of the
 `customType`s you list (a job's `[bg completed]` card), and `foldPrompts` folds a message an extension sends in your
 name whose text matches a pattern you list (a goal's "Continue the active /goal", a scheduled task firing). Folded, the
 run draws none of them and its summary counts them (`· 1 prompt · 1 message · 1 notice`); open, each draws where it
-arrived, a notice or a message on the run's line with its calls. Warnings, errors and pi's own status rows keep their
-rows, a message pi does not draw is not counted, and a message that names the call it reports on stays under that
-call. The model still reads every message. Turning `foldNotices` off in `/tidy settings` draws its notices again at
-once. Leave the three settings out to keep today's screen.
+arrived. One that came between the run's first step and its reply hangs on the run's line with its calls; one that woke
+the run draws above the summary, and one that came after the reply draws below the reply. Warnings, errors and pi's own
+status rows keep their rows, a message pi does not draw is not counted, and a message that names the call it reports on
+stays under that call. The model still reads every message. Turning `foldNotices` off in `/tidy settings` draws its
+notices again at once. Leave the three settings out to keep today's screen.
 
 ## [0.14.2] - 2026-12-15
 

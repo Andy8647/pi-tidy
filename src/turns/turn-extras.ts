@@ -7,8 +7,8 @@
  *
  * `foldNotices`, `foldMessages` and `foldPrompts` hand them to the run they arrived
  * in: folded, the run draws nothing of them and its summary counts them
- * (`2 notices`); open, each draws where it arrived, a notice or a message on the run's
- * line with its calls. Only the screen changes —
+ * (`2 notices`); open, each draws where it arrived: inside the run's process on the run's
+ * line, a row that woke the run above it, and a row after the reply below it. Only the screen changes —
  * the model reads every message as before. All three are off by default.
  *
  * The hook is pi's own: `addMessageToChat` for messages and `showExtensionNotify`
@@ -19,7 +19,7 @@ import { InteractiveMode } from "@earendil-works/pi-coding-agent";
 import { liveSlot, tidyEnabled } from "../live.ts";
 import { reportsOnWork } from "../tools/launched-work.ts";
 import { getTheme } from "../theme-access.ts";
-import { folded, turnFor, turnOptions, turnStore, type Turn, type TurnMessage } from "./turn-state.ts";
+import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnMessage } from "./turn-state.ts";
 import { hasProcess, railRows, TURN_RAIL_CELLS } from "./turn-view.ts";
 
 /** What folds into a run. Read live, so a changed setting needs no reload. */
@@ -81,7 +81,7 @@ let actedAfter: Turn | undefined;
 const ENTER = /\r|\n|\x1b\[13(?:;\d+)?u/;
 
 /** Watch for Enter, so an idle notice stops joining the run before it. */
-export function watchInput(ui: { onTerminalInput?(handler: (data: string) => undefined): unknown } | undefined): void {
+export function watchInput(ui: { onTerminalInput?(handler: (data: string) => undefined): () => void } | undefined): void {
   ui?.onTerminalInput?.((data) => {
     if (ENTER.test(data)) actedAfter = turnStore.get().last;
     return undefined;
@@ -109,13 +109,40 @@ export function hasExtras(turn: Turn): boolean {
 
 const GATED = Symbol.for("pi-tidy:fold-extra");
 
+const order = new WeakMap<Turn, { version: number | undefined; index: Map<string, number> }>();
+
+/** Where a message sits among its run's messages, in the order they arrived. */
+function indexIn(turn: Turn, key: string | undefined): number | undefined {
+  if (key === undefined) return undefined;
+  let cached = order.get(turn);
+  if (!cached || cached.version !== turn.version || cached.index.size !== turn.messages.size) {
+    cached = { version: turn.version, index: new Map([...turn.messages.keys()].map((each, i) => [each, i])) };
+    order.set(turn, cached);
+  }
+  return cached.index.get(key);
+}
+
 /**
- * Draw nothing while the run that owns it is folded. Open, a notice or a message
- * hangs on the run's line with its calls; a prompt starts the run, so it stays above it.
- * `folds` is read on every render, so a setting turned off in `/tidy settings` draws the
- * row again without a rebuild. Wraps a component once.
+ * Whether a row that arrived after `arrived` of its run's messages sits inside the
+ * open run's process: after its first step and not after its reply. A message that
+ * woke the run comes before the summary line, and a row after the reply below it,
+ * so neither belongs on the line.
  */
-function gate(child: any, owner: () => Turn | undefined, onRail: boolean, folds: () => boolean): void {
+function insideProcess(turn: Turn, arrived: number): boolean {
+  const first = indexIn(turn, turn.firstAssistant);
+  if (first === undefined || arrived <= first) return false;
+  const reply = indexIn(turn, turn.final);
+  return reply === undefined || arrived <= reply;
+}
+
+/**
+ * Draw nothing while the run that owns it is folded. Open, a row that arrived inside
+ * the run's process hangs on the run's line with its calls; `arrived` is undefined for a
+ * prompt, which starts the run and stays above it. `folds` is read on every render, so a
+ * setting turned off in `/tidy settings` draws the row again without a rebuild. Wraps a
+ * component once.
+ */
+function gate(child: any, owner: () => Turn | undefined, arrived: ((turn: Turn) => number | undefined) | undefined, folds: () => boolean): void {
   if (!child || typeof child.render !== "function" || child[GATED]) return;
   const render = child.render;
   child[GATED] = true;
@@ -129,7 +156,8 @@ function gate(child: any, owner: () => Turn | undefined, onRail: boolean, folds:
         return [];
       }
       const theme = getTheme();
-      if (onRail && turn && theme && hasProcess(turn) && width > TURN_RAIL_CELLS + 1) {
+      const at = turn && arrived?.(turn);
+      if (turn && at !== undefined && theme && hasProcess(turn) && insideProcess(turn, at) && width > TURN_RAIL_CELLS + 1) {
         return railRows(render.call(this, width - TURN_RAIL_CELLS), theme);
       }
     }
@@ -175,7 +203,8 @@ export function installFoldExtras(): void {
       if (kind === "message" && !turnFor(message) && owner) store.attach(owner, message);
       // The blank pi puts in front goes with the message, or a folded run keeps a hole.
       if (before >= 0 && kind) {
-        for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turnFor(message), kind === "message", () => extraKind(message) === kind);
+        const arrived = kind === "message" ? (turn: Turn) => indexIn(turn, messageKey(message)) : undefined;
+        for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turnFor(message), arrived, () => extraKind(message) === kind);
       }
       return result;
     };
@@ -200,7 +229,8 @@ export function installFoldExtras(): void {
       const result = notify.call(this, message, type);
       forgetStatusRow(this);
       for (let i = before; i < chat.children.length; i++) ownText(chat.children[i], this, message);
-      for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turn, true, () => foldExtrasOptions.get().notices);
+      const arrived = turn.messages.size;
+      for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turn, () => arrived, () => foldExtrasOptions.get().notices);
       notices.set(turn, (notices.get(turn) ?? 0) + 1);
       turn.version = (turn.version ?? 0) + 1;
       return result;

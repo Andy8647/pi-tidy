@@ -86,7 +86,28 @@ test("a listed message folds into its run and is counted; other messages keep th
   assert.deepEqual(extraCounts(turn), { notices: 0, messages: 1, prompts: 0 });
   assert.match(visibleText(summaryLine(turn, getTheme()!, 200, false, 2000)), /1 message\b/);
   turn.open = true;
-  assert.match(rows(mode), /│MESSAGE background-task-notification/, "open, it draws where it arrived, on the run's line");
+  assert.match(rows(mode), /^MESSAGE background-task-notification/m, "open, a card after the reply draws plain, where it arrived");
+});
+
+test("open, only a row that arrived inside the run's process hangs on the run's line", () => {
+  const mode = setup({ notices: true, messages: ["background-task-notification"] });
+  const woke = { ...card, timestamp: 950 };
+  const step = { ...answer, timestamp: 1050, stopReason: "toolUse", content: [{ type: "text", text: "Checking" }, { type: "toolCall", id: "r1", name: "read", arguments: {} }] };
+  const inside = { ...card, timestamp: 1060, content: "[bg completed] inside" };
+  const store = turnStore.get();
+  store.begin(900);
+  for (const message of [woke, step, inside, answer]) {
+    store.note(message as any, true); mode.addMessageToChat(message);
+    if (message === step) mode.showExtensionNotify("notice inside", "info");
+  }
+  store.settle(false, 1500);
+  mode.showExtensionNotify("notice after", "info");
+  const turn = turnFor(answer as any)!;
+  turn.open = true;
+  const text = rows(mode);
+  assert.match(text, /│ ?notice inside[\s\S]*│MESSAGE background-task-notification/, "between the first step and the reply: on the line");
+  assert.match(text, /^MESSAGE background-task-notification/m, "the message that woke the run: plain, above");
+  assert.match(text, /^ ?notice after/m, "a notice after the reply: plain, below");
 });
 
 test("an extension's prompt folds into the run it starts; your own message does not", () => {
@@ -240,7 +261,7 @@ test("a folded prompt still runs its own render, so tool grouping sees the run's
 
 test("an idle notice joins the run before it only until you press Enter", () => {
   let press: ((data: string) => undefined) | undefined;
-  watchInput({ onTerminalInput: (handler) => { press = handler; } });
+  watchInput({ onTerminalInput: (handler) => { press = handler; return () => {}; } });
   const mode = setup({ notices: true });
   const turn = run(mode, () => {});
   mode.showExtensionNotify("💾 Memory auto-reviewed and updated", "info");

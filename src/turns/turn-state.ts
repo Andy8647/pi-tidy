@@ -168,12 +168,7 @@ export class TurnStore {
    */
   note(message: TurnMessage, ended = false): SavedTurn | undefined {
     const key = messageKey(message);
-    if (!key) return undefined;
-    if (!this.current) {
-      // An extension's message between runs (a job's completion card) belongs to the run that just ended.
-      if (message.role === "custom" && this.last) this.attach(this.last, message);
-      return undefined;
-    }
+    if (!key || !this.current) return undefined;
     // A first answer is what makes a segment, and what a fold can hide. Before
     // one exists (the run's own prompt, or a steer that beat the first response,
     // or this message's own `message_end`) the message is part of the segment.
