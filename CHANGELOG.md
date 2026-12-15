@@ -11,6 +11,15 @@ What changed in each released version of pi-tidy (published as
 **`foldedReplyGap`: a blank row between a folded run's summary and its reply.** Off by default, so the reply still
 sits right under the line. Turn it on in `/tidy settings` or with `"foldedReplyGap": true`.
 
+## [0.14.1] - 2026-12-15
+
+### Fixed
+
+- A run that pi started without a message of yours, for example for a background job's notice or a scheduled task,
+  opened to an empty line when the run before it had ended without a reply. Its calls had joined the tool group of that
+  run, which stays folded. The run's first step now starts a group of its own, so opening the run shows its calls
+  (#121, thanks @oryband).
+
 ## [0.14.0] - 2026-12-08
 
 ### Added
