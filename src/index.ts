@@ -10,7 +10,7 @@
  * works). Every option and when it applies: README, "Configuration".
  */
 
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, formatSize, keyHint, VERSION, type ReadToolDetails } from "@earendil-works/pi-coding-agent";
 import { Text, type Component } from "@earendil-works/pi-tui";
 import { CommandText, type CommandIndent } from "./tools/command-text.ts";
@@ -22,7 +22,7 @@ import { noteHostRecord, resetHostRecords } from "./tools/nested-calls.ts";
 import { installSkillPrompts } from "./messages/skill-prompt.ts";
 import { connectTurns, restoreBranchTurns, toggleTurn } from "./turns/turn-lifecycle.ts";
 import { codeBlocksAvailable } from "./turns/turn-view.ts";
-import { turnOptions } from "./turns/turn-state.ts";
+import { messageKey, turnOptions } from "./turns/turn-state.ts";
 import { DEFAULT_BASH_RESULT_LINES, loadConfig, PI_WRITE_PREVIEW_LINES, type TidyConfig } from "./config.ts";
 import { agentRunning, chromeStyle, liveSlot, tidyEnabled } from "./live.ts";
 import { openTidySettingsPopup } from "./settings-popup.ts";
@@ -34,8 +34,10 @@ import { transformLatexEnvironmentsCached } from "./messages/latex-environments.
 import { createWriteCallComponent, formatWriteCallText } from "./tools/write-preview.ts";
 import { createReadPreviewComponent } from "./tools/markdown-latex-preview.ts";
 import { isLatexPath, isMarkdownPath } from "./tools/lang-support.ts";
-import { connectWork, registerWork, type EventBusLike } from "./tools/launched-work.ts";
+import { clipToWidth } from "./draw/frame-draw.ts";
+import { connectWork, registerWork, spinnerFrame, type EventBusLike } from "./tools/launched-work.ts";
 import { installGroupBoundaries } from "./tools/tool-group-view.ts";
+import { RUNNING_ROW_DELAY_MS, streamedThought } from "./tools/tool-groups.ts";
 import { toolBodyInternalsAvailable } from "./tools/tool-frame.ts";
 import { getTheme, type ThemeLike } from "./theme-access.ts";
 
@@ -500,13 +502,58 @@ export default function (pi: ExtensionAPI): void {
     runtime.turnsConnected = true;
   }
 
-  // The thinking row's "is this still arriving" cannot trust pi's private
-  // `isStreaming` flag (it is not always settled), and a text-growth window
-  // alone would keep spinning for a moment after the turn. The run's own
-  // boundaries are the authority: set on start, cleared when the loop ends.
-  pi.on("agent_start", () => agentRunning.set(true));
-  pi.on("agent_end", () => agentRunning.set(false));
-  pi.on("agent_settled", () => agentRunning.set(false));
+  // There may be no assistant component until the first response arrives.
+  // Use a transient widget and pi's working repaints, not a transcript entry
+  // or another timer. A request is not evidence that the model is thinking.
+  let waitingUi: ExtensionContext["ui"] | undefined;
+  const clearWaiting = () => {
+    waitingUi?.setWidget("pi-tidy:waiting", undefined);
+    waitingUi = undefined;
+  };
+  pi.on("before_provider_request", (_event, ctx) => {
+    if (ctx.mode !== "tui" || !agentRunning.get() || !tidyEnabled.get()) return;
+    const startTime = Date.now();
+    waitingUi = ctx.ui;
+    ctx.ui.setWidget("pi-tidy:waiting", (_tui, theme) => ({
+      invalidate() {},
+      render(width) {
+        const now = Date.now();
+        const elapsed = now - startTime;
+        if (elapsed < RUNNING_ROW_DELAY_MS) return [];
+        const row = ` ${spinnerFrame({ startTime }, now)} waiting  ${Math.floor(elapsed / 1000)}s`;
+        return [theme.fg("muted", clipToWidth(row, width))];
+      },
+    }));
+  });
+
+  // Thinking and waiting rows also work with both turn features off.
+  pi.on("agent_start", () => {
+    streamedThought.set({});
+    agentRunning.set(true);
+  });
+  pi.on("message_update", ({ message, assistantMessageEvent: event }) => {
+    // An empty text_start can arrive with the headers, before any words.
+    if (waitingUi && (event?.type === "thinking_start" || event?.type === "toolcall_start" ||
+        (event?.type === "text_delta" && event.delta.trim()))) clearWaiting();
+    const stream = streamedThought.get();
+    if (event?.type === "thinking_start") {
+      stream.key = messageKey(message);
+      stream.startedAt = Date.now();
+    } else if (event?.type === "thinking_end" || event?.type === "text_start" || event?.type === "toolcall_start") {
+      stream.startedAt = undefined;
+    }
+  });
+  pi.on("message_end", ({ message }) => {
+    if (message.role !== "assistant") return;
+    clearWaiting();
+    streamedThought.get().startedAt = undefined;
+  });
+  const stopRun = () => {
+    clearWaiting();
+    agentRunning.set(false);
+  };
+  pi.on("agent_end", stopRun);
+  pi.on("agent_settled", stopRun);
   // The group boundaries are a wrapper on the message renders, and it only sees
   // anything while it is the outermost layer. Another extension may restyle a
   // message after this load without calling down; put the wrapper back on top

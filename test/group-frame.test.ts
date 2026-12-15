@@ -24,7 +24,7 @@ import {
 import { Container, visibleWidth } from "@earendil-works/pi-tui";
 import { chipLabels } from "../src/turns/code-blocks.ts";
 import { patchToolBoxFrames } from "../src/frame.ts";
-import { resetGroups, summaryFor, THOUGHT_LIVE_MS } from "../src/tools/tool-groups.ts";
+import { resetGroups, streamedThought, summaryFor, THOUGHT_LIVE_MS } from "../src/tools/tool-groups.ts";
 import { tidyEnabled, agentRunning } from "../src/live.ts";
 import { connectWork, resetWork, type EventBusLike } from "../src/tools/launched-work.ts";
 
@@ -777,6 +777,37 @@ test("a step that is still thinking spins instead of keeping a still brain", () 
   } finally {
     agentRunning.set(false);
   }
+});
+
+test("a folded group keeps a quiet summary live without counting an empty thought", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  resetGroups();
+  agentRunning.set(true);
+  streamedThought.set({ key: "assistant:1100:test:example", startedAt: Date.now() });
+  t.after(() => { agentRunning.set(false); streamedThought.set({}); });
+  const chat = new Container();
+  const a = bash("pwd", "/tmp");
+  chat.addChild(textStep("Checking.", a.id));
+  chat.addChild(a.component);
+  const step = new AssistantMessageComponent(undefined, true);
+  chat.addChild(step);
+  const update = (thinking: string) => step.updateContent({
+    role: "assistant", timestamp: 1100, provider: "test", model: "example", content: [{ type: "thinking", thinking }],
+  } as any, true);
+  update("");
+  const empty = frame(chat).join("\n");
+  assert.match(empty, /thinking  0s/);
+  assert.doesNotMatch(empty, /1 thought/);
+  update("Verify the path");
+  frame(chat);
+  t.mock.timers.tick(6000);
+  const quiet = frame(chat).join("\n");
+  assert.match(quiet, /[◐◓◑◒] thinking/);
+  assert.match(quiet, /thinking  6s · Verify the path/);
+  streamedThought.get().startedAt = undefined;
+  const done = frame(chat).join("\n");
+  assert.match(done, /1 thought/);
+  assert.doesNotMatch(done, /thinking|Verify the path/);
 });
 
 test("thinking outside a group is live too: the row slides and spins, then settles", (t) => {

@@ -571,7 +571,7 @@ function renderCarrier(component: any, width: number): BoundaryDraw {
   // A live run goes quiet on its own after its last token. By then pi may be
   // painting nothing at all, so the frame that drops the row is ours.
   if (plan.settlesIn !== undefined) scheduleSettle(component, plan.settlesIn);
-  if (plan.plain) return "plain";
+  if (plan.plain || (plan.live && !runs.length)) return "plain";
   const theme = getTheme();
   if (!theme || width <= GUTTER_CELLS + 8) return "plain";
   const icons = iconsEnabled();
@@ -617,7 +617,7 @@ function renderCarrier(component: any, width: number): BoundaryDraw {
   // stops short of the metrics the rows around it carry on the right.
   const metrics = 2 + (align.note > 0 ? align.note + 3 : 0) + align.duration;
   const context = GUTTER_CELLS + 1 + (icons ? 2 : 0) + align.name + 4 + metrics;
-  const liveTexts = plan.live && !open ? liveRowText(component, runs, runs.map(() => width - context), now) : undefined;
+  const liveTexts = plan.live && !open ? liveRowText(component, runs, runs.map(() => width - context), now, plan.elapsedMs) : undefined;
   const firstRow = lines.length;
   // Settled rows are the same every frame, and a transcript holds hundreds. Handing
   // back the same array also lets the rail's own cache hit, which keys on it.
@@ -814,10 +814,15 @@ const liveRows = new WeakMap<object, { at: number; texts: string[] }>();
  * The preview for one live run, held steady between ticks. Text short enough to
  * fit is shown whole and never moves; only an overflowing run slides.
  */
-function liveRowText(component: object, runs: readonly string[], budgets: number[], now: number): string[] {
+function liveRowText(component: object, runs: readonly string[], budgets: number[], now: number, elapsedMs?: number): string[] {
   const cached = liveRows.get(component);
   if (cached && now - cached.at < THOUGHT_TICK_MS && cached.texts.length === runs.length) return cached.texts;
-  const texts = runs.map((run, i) => previewText(run, budgets[i] ?? 0, true));
+  const texts = runs.map((run, i) => {
+    const budget = budgets[i] ?? 0;
+    if (elapsedMs === undefined || i !== runs.length - 1) return previewText(run, budget, true);
+    const prefix = `${Math.floor(elapsedMs / 1000)}s · `;
+    return clipToWidth(prefix + previewText(run, budget - prefix.length, true), budget, "…");
+  });
   liveRows.set(component, { at: now, texts });
   return texts;
 }
@@ -898,8 +903,17 @@ function installMessageMouse(component: any): void {
 function restyleThinking(component: any, lines: readonly string[] | undefined, width: number, rethink: boolean, hideThinking = false): readonly string[] {
   const kids = component.contentContainer?.children;
   // If pi's structure changes, keep both its rendering and mouse routing intact.
-  if (!Array.isArray(kids) || kids.length === 0) return lines ?? [];
+  if (!Array.isArray(kids)) return lines ?? [];
   const theme = rethink ? getTheme() : undefined;
+  if (kids.length === 0) {
+    // pi creates no child until there is text. This transient row is neither
+    // clickable nor a run to count, and never goes into the transcript.
+    const now = Date.now();
+    const elapsed = theme && !hideThinking ? thinkingState(component, now).elapsedMs : undefined;
+    if (!theme || elapsed === undefined) return lines ?? [];
+    const row = formatThoughtLine(`${Math.floor(elapsed / 1000)}s`, theme, { thinkingColor: thinkingColorFor(), spinner: thinkingSpinner(now) });
+    return [clipToWidth(row, width, "…")];
+  }
   const runs = thinkingRuns(component.lastMessage);
   const overrides = component.thinkingVisibilityOverrides as Map<number, boolean> | undefined;
   if (theme) {
@@ -913,7 +927,7 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
   const thought = theme && runs.length > 0 ? thinkingState(component) : undefined;
   if (thought?.settlesIn !== undefined) scheduleSettle(component, thought.settlesIn);
   const budget = Math.max(1, width - THOUGHT_LABEL_CELLS - 1);
-  const liveTexts = thought?.live ? liveRowText(component, runs, runs.map(() => budget), Date.now()) : undefined;
+  const liveTexts = thought?.live ? liveRowText(component, runs, runs.map(() => budget), Date.now(), thought.elapsedMs) : undefined;
   const spinner = thought?.live ? thinkingSpinner(Date.now()) : undefined;
   const view = new MessageView();
   const hiddenMarkers: string[] | undefined = hideThinking ? [] : undefined;

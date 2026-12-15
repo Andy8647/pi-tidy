@@ -668,6 +668,7 @@ test("pure chat gets no empty process summary; the final frame names the model, 
   assert.equal(replyLabel("unknown-provider", "some-model", true), "\u{f06a9} some-model");
   assert.equal(replyLabel("deepseek", "deepseek-chat", true), "\u{f18b4} deepseek-chat");
   assert.equal(replyLabel("deepseek", "deepseek-chat", false), "deepseek-chat");
+  assert.equal(replyLabel("google-ai-ultra", "gemini-4-neon", true), "\u{f02ad} gemini-4-neon");
   assert.equal(replyLabel("openai-codex", "gpt-6.1-sol", true), "\uec81 gpt-6.1-sol");
   assert.equal(replyLabel("anthropic", undefined, false), "anthropic", "no model recorded: the provider is the best name left");
   assert.equal(replyLabel(undefined, undefined, true), "\u{f06a9} agent");
