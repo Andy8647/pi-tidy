@@ -603,8 +603,9 @@ export function presentTurn(component: any, width: number, draw: (width: number,
   // calls it makes — stands one row clear of the step before it. A step with no text
   // has its thought inside the group of its calls, so it adds no gap of its own. The
   // reply is the last step and stands clear the same way; folded, there is no process
-  // above it, and it sits right under the summary.
-  const stepGap = !closed && key !== turn.firstAssistant && body.length > 0 && (framed ? hasProcess(turn) : saysSomething(component.lastMessage)) ? GAP_PART : 0;
+  // above it, and it sits right under the summary, unless `foldedReplyGap` asks for a row.
+  const foldedGap = closed && options.foldedReplyGap && key === visible && body.length > 0 && hasProcess(turn);
+  const stepGap = (!closed && key !== turn.firstAssistant && body.length > 0 && (framed ? hasProcess(turn) : saysSomething(component.lastMessage))) || foldedGap ? GAP_PART : 0;
   // A chip needs the layout and the handler below it; a message without one keeps the
   // fast path, since most rows in a transcript carry neither.
   if (!header && !framed && !spans.length && !runGap && !stepGap) return body;

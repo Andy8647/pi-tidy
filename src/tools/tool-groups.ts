@@ -458,6 +458,21 @@ export function noteBoundary(component: object): void {
 export const streamedThought = liveSlot<{ key?: string; startedAt?: number }>("streamed-thought", {});
 
 /**
+ * A run that starts without a message of yours (a job's notice, a scheduled task)
+ * has no boundary in front of its first call, so its calls would join the group of
+ * the run before, which a fold hides. Its first step starts a group of its own;
+ * unlike `noteBoundary`, it releases nothing.
+ */
+export function noteRunStart(component: object): void {
+  let group = groupOfBoundary.get(component);
+  if (!group) {
+    group = newGroup();
+    groupOfBoundary.set(component, group);
+  }
+  current = group;
+}
+
+/**
  * Per-message thinking growth. Older streams without thinking events still
  * use this window: pi's private isStreaming flag alone can stay true.
  *

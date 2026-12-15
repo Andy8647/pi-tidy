@@ -118,6 +118,39 @@ test("only an explicit open thought bridges silence, with or without a summary",
   fire("agent_end");
 });
 
+test("words end a thought whose block stays open, and more of it starts it again", (t) => {
+  initTheme("dark");
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
+  const h = harness();
+  loadTidy(tidy, h.pi, { collapseTurns: "off", frameFinalReply: false, groupTools: false });
+  const fire = (event: string, data = {}) => {
+    for (const handler of h.handlers.get(event) ?? []) handler({ type: event, ...data }, {});
+  };
+  const message = { role: "assistant", timestamp: 1100, provider: "test", content: [{ type: "text", text: "" }, { type: "thinking", thinking: "" }] as any[] };
+  const component = new AssistantMessageComponent(undefined, true);
+  const stream = (type: string, delta = "") => {
+    if (type === "text_delta") message.content[0].text += delta;
+    if (type === "thinking_delta") message.content[1].thinking += delta;
+    component.updateContent(structuredClone(message) as any, true);
+    fire("message_update", { message, assistantMessageEvent: { type, delta } });
+    rows(); // pi repaints on every update
+  };
+  const rows = () => component.render(70).map(visibleText).join("\n");
+  fire("agent_start");
+  stream("text_start");
+  stream("text_delta", "Let me see.");
+  stream("thinking_start");
+  stream("thinking_delta", "Working it out");
+  t.mock.timers.tick(3000);
+  assert.match(rows(), /[◐◓◑◒] thinking  3s · Working it out/);
+  stream("text_delta", " The answer is");
+  t.mock.timers.tick(3000);
+  assert.doesNotMatch(rows(), /[◐◓◑◒]|\ds · /, "the reply is being written, not thought about");
+  stream("thinking_delta", " once more");
+  assert.match(rows(), /[◐◓◑◒] thinking  Working it out once more/);
+  fire("agent_end");
+});
+
 test("waiting spans the first silent second and empty text starts, never a thought, tool or reply", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 10_000 });
   const h = harness();

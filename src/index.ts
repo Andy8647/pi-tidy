@@ -326,6 +326,7 @@ function applyBaseConfig(config: TidyConfig): void {
     timeFormat: config.messageTimeFormat,
     headerStyle: config.messageHeaderStyle,
     replyMetrics: config.replyMetrics,
+    foldedReplyGap: config.foldedReplyGap,
     codeBlocks: config.codeBlocks,
     splitDiff: config.splitDiff,
     splitDiffMinWidth: config.splitDiffMinWidth,
@@ -536,10 +537,12 @@ export default function (pi: ExtensionAPI): void {
     if (waitingUi && (event?.type === "thinking_start" || event?.type === "toolcall_start" ||
         (event?.type === "text_delta" && event.delta.trim()))) clearWaiting();
     const stream = streamedThought.get();
-    if (event?.type === "thinking_start") {
+    // OpenAI-compatible streams open each block once and close them all at the
+    // end: words or a call end a thought too, and more of it opens it again.
+    if (event?.type === "thinking_start" || (event?.type === "thinking_delta" && stream.startedAt === undefined)) {
       stream.key = messageKey(message);
       stream.startedAt = Date.now();
-    } else if (event?.type === "thinking_end" || event?.type === "text_start" || event?.type === "toolcall_start") {
+    } else if (event?.type !== "thinking_delta") {
       stream.startedAt = undefined;
     }
   });
