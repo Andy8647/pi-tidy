@@ -138,6 +138,8 @@ export class TurnStore {
   /** A nested call's id → the call that ran it: the call that stands in for it on screen. */
   parentOf = new Map<string, string>();
   current?: Turn;
+  /** The run that settled last: a notice that arrives once it is over still belongs to it. */
+  last?: Turn;
   private toolStarts = new Map<string, number>();
   private toolIntervals: [number, number][] = [];
   pendingLlmAt?: number;
@@ -219,6 +221,13 @@ export class TurnStore {
       }
     }
     return closed;
+  }
+  /** Put a message in a run that already has its own messages, so it folds and counts with them. */
+  attach(turn: Turn, message: TurnMessage): void {
+    const key = messageKey(message);
+    if (!key || this.byMessage.has(key)) return;
+    add(turn, key, message);
+    this.byMessage.set(key, turn);
   }
   requestStart(now = Date.now()): void {
     if (this.current && this.toolStarts.size === 0) {
@@ -302,6 +311,7 @@ export class TurnStore {
     turn.toolMs = this.toolTime(turn, now);
     finishText(turn);
     this.current = undefined;
+    this.last = turn;
     this.pendingLlmAt = undefined;
     this.pendingRequestAt = undefined;
     this.pendingFirstTokenAt = undefined;
@@ -317,13 +327,24 @@ export class TurnStore {
     this.byTool.clear();
     this.parentOf.clear();
     this.current = undefined;
+    this.last = undefined;
     this.pendingLlmAt = undefined;
     let legacy: Turn | undefined;
+    // A custom message is a `custom_message` entry, not a `message` one. A saved run that
+    // names it takes it, as the live run did; any other joins the run of the message before
+    // it once every run is rebuilt (see the end).
+    const customs = new Map<string, { message: TurnMessage; after?: string }>();
+    let previous: string | undefined;
     for (const entry of entries) {
-      if (entry.type === "message") {
+      if (entry.type === "custom_message") {
+        const message = { role: "custom", customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
+        const key = messageKey(message);
+        if (key) customs.set(key, { message, after: previous });
+      } else if (entry.type === "message") {
         const message = entry.message as TurnMessage;
         const key = messageKey(message);
         if (!key) continue;
+        previous = key;
         this.noteNested(message);
         if (!legacy || message.role === "user") legacy = newTurn();
         legacy.outcome = "unknown";
@@ -343,7 +364,7 @@ export class TurnStore {
         // and it cannot be handed to the runs that time was split between.
         const segments: Turn[] = [newTurn(saved.startedAt)];
         for (const key of saved.keys) {
-          const message = this.byMessage.get(key)?.messages.get(key);
+          const message = this.byMessage.get(key)?.messages.get(key) ?? customs.get(key)?.message;
           if (!message) continue;
           const last = segments[segments.length - 1]!;
           if (message.role === "user" && last.firstAssistant !== undefined) {
@@ -365,6 +386,14 @@ export class TurnStore {
         legacy = undefined;
       }
     }
+    for (const [key, { message, after }] of customs) {
+      if (this.byMessage.has(key)) continue;
+      const turn = after ? this.byMessage.get(after) : undefined;
+      if (!turn) continue;
+      add(turn, key, message);
+      this.byMessage.set(key, turn);
+    }
+    if (previous) this.last = this.byMessage.get(previous);
   }
 }
 
