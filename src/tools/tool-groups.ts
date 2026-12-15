@@ -454,6 +454,21 @@ export function noteBoundary(component: object): void {
 }
 
 /**
+ * A run that starts without a message of yours (a job's notice, a scheduled task)
+ * has no boundary in front of its first call, so its calls would join the group of
+ * the run before, which a fold hides. Its first step starts a group of its own;
+ * unlike `noteBoundary`, it releases nothing.
+ */
+export function noteRunStart(component: object): void {
+  let group = groupOfBoundary.get(component);
+  if (!group) {
+    group = newGroup();
+    groupOfBoundary.set(component, group);
+  }
+  current = group;
+}
+
+/**
  * Per-message thinking growth. A run is live when its text grew inside the last
  * `THOUGHT_LIVE_MS`; that is the one signal which cannot lie, because pi's
  * private `isStreaming` flag is not guaranteed to be settled when a step ends.
