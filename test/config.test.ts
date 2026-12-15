@@ -79,6 +79,14 @@ test("groupOpen defaults to false, passes true through, and ignores a non-boolea
   withSettings({ tidy: { groupOpen: 1 } }, () => assert.equal(loadConfig().groupOpen, false));
 });
 
+test("thinkingOpen defaults to false, passes true through, and ignores a non-boolean", () => {
+  withSettings({ tidy: {} }, () => assert.equal(loadConfig().thinkingOpen, false));
+  withSettings({ tidy: { thinkingOpen: true } }, () => assert.equal(loadConfig().thinkingOpen, true));
+  withSettings({ tidy: { thinkingOpen: false } }, () => assert.equal(loadConfig().thinkingOpen, false));
+  withSettings({ tidy: { thinkingOpen: "yes" } }, () => assert.equal(loadConfig().thinkingOpen, false));
+  withSettings({ tidy: { thinkingOpen: 1 } }, () => assert.equal(loadConfig().thinkingOpen, false));
+});
+
 test("one style draws every surface; a surface's own key, where set, is the exception", () => {
   withSettings({ tidy: {} }, () => {
     const config = loadConfig();

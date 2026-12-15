@@ -137,6 +137,7 @@ export const TIDY_SETTINGS: readonly TidySettingSpec[] = [
   enumSpec("style", ["rail", "frame"], "How surfaces are edged: rail (top and bottom rules) or frame (rounded box)"),
   numberSpec("bashResultLines", [0, 1, 2, 3, 5, 10], "Collapsed bash output preview height in visual lines (0 hides output until expanded)"),
   booleanSpec("groupOpen", "Start each new tool group open (one row per call) instead of folded"),
+  booleanSpec("thinkingOpen", "Start thinking blocks open instead of folded to one row"),
   numberSpec("toolRowLines", [1, 2], "Rows a call in an open tool group may occupy before truncating"),
   numberSpec("writeLines", [0, 2, 5, 10, 20], "Collapsed write file preview height in visual lines (0 keeps header only)"),
   booleanSpec("splitDiff", "Render edit diffs and fenced diff blocks as side-by-side panes"),

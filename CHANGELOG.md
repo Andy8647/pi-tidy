@@ -4,6 +4,12 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **`thinkingOpen` setting** (default `false`). Setting `thinkingOpen: true` starts thinking blocks open instead of folded to a single `thinking` row, across standalone messages, open tool groups, and settled final replies. Clicking an opened thinking block still folds it back, and `thinkingOpen: false` keeps the existing folded behaviour.
+
 ## [0.14.2] - 2026-12-15
 
 ### Added

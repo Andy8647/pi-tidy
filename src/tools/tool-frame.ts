@@ -36,7 +36,7 @@ import { clipToWidth } from "../draw/frame-draw.ts";
 import { fileIcon, PATH_ARG_TOOLS, toolKindIcon } from "../draw/icons.ts";
 import { claimWork, closeWork, noteRenderedResult, setWorkOptions, tickFor, toggleWork, workFor } from "./launched-work.ts";
 import { DEFAULT_BASH_RESULT_LINES } from "../config.ts";
-import { liveSlot, optionsRevision, tidyEnabled } from "../live.ts";
+import { liveSlot, optionsRevision, thinkingOpen as thinkingOpenSlot, tidyEnabled } from "../live.ts";
 import { expandTurnForTool, hideTurnTool, railTurnTool } from "../turns/turn-state.ts";
 import { joinBoxCorners, railRows, TURN_RAIL_BOX_CELLS, TURN_RAIL_CELLS } from "../turns/turn-view.ts";
 import { renderSplitDiff } from "./split-diff.ts";
@@ -194,6 +194,11 @@ export interface ToolFrameOptions {
    * to its summary line; a click on the header or `ctrl+o` still folds it.
    */
   groupOpen?: boolean;
+  /**
+   * Start thinking blocks open instead of folded to a single row; clicking an
+   * opened thinking block still folds it back.
+   */
+  thinkingOpen?: boolean;
   /** Tools that never fold into a group (default edit/write: the diff is the point). */
   alwaysShowTools?: string[];
   /**
@@ -229,6 +234,7 @@ interface ResolvedToolFrameOptions {
   toolColors: Record<string, string>;
   groupTools: boolean;
   groupOpen: boolean;
+  thinkingOpen: boolean;
   alwaysShow: Set<string>;
   splitDiff: boolean;
   splitDiffMinWidth: number;
@@ -245,6 +251,7 @@ const toolOptions = liveSlot<ResolvedToolFrameOptions>("tool-frame-options", {
   toolColors: {},
   groupTools: true,
   groupOpen: false,
+  thinkingOpen: false,
   alwaysShow: new Set(["edit", "write"]),
   splitDiff: true,
   splitDiffMinWidth: 72,
@@ -346,6 +353,7 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
     toolColors = {},
     groupTools = true,
     groupOpen = false,
+    thinkingOpen = false,
     alwaysShowTools = ["edit", "write"],
     backgroundJobs = true,
     hideJobNotifications = true,
@@ -363,6 +371,7 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
     toolColors,
     groupTools,
     groupOpen,
+    thinkingOpen,
     alwaysShow: new Set(alwaysShowTools),
     splitDiff,
     splitDiffMinWidth,
@@ -379,6 +388,7 @@ export function patchToolBoxFrames(options: ToolFrameOptions = {}): void {
   // Value, not a closure: the patch runs again on `/reload`, which is what
   // pushes a changed `groupOpen` down to the grouping state machine.
   setGroupOpenDefault(groupOpen);
+  thinkingOpenSlot.set(thinkingOpen);
 
   const proto = ToolExecutionComponent.prototype as unknown as ToolBoxInternals & {
     render(width: number): string[];
