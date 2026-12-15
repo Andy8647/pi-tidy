@@ -59,6 +59,8 @@ export interface TidyConfig {
    * the time in its top edge. Off by default.
    */
   replyMetrics: boolean;
+  /** One blank row between a folded run's summary line and its reply. */
+  foldedReplyGap: boolean;
   /** Prepend Nerd Font icons (tool kind / file type / message kind). */
   icons: boolean;
   /**
@@ -193,6 +195,7 @@ const DEFAULTS: TidyConfig = {
   messageTimeFormat: "auto",
   messageHeaderStyle: "inline",
   replyMetrics: false,
+  foldedReplyGap: false,
   icons: true,
   bashResultLines: DEFAULT_BASH_RESULT_LINES,
   writeLines: PI_WRITE_PREVIEW_LINES,
@@ -314,6 +317,7 @@ export function parseConfig(toolbox: any): TidyConfig {
         : DEFAULTS.messageTimeFormat,
     messageHeaderStyle: toolbox?.messageHeaderStyle === "split" ? "split" : DEFAULTS.messageHeaderStyle,
     replyMetrics: toolbox?.replyMetrics === true,
+    foldedReplyGap: toolbox?.foldedReplyGap === true,
     icons: typeof toolbox?.icons === "boolean" ? toolbox.icons : DEFAULTS.icons,
     bashResultLines: typeof toolbox?.bashResultLines === "number" ? toolbox.bashResultLines : DEFAULTS.bashResultLines,
     writeLines: typeof toolbox?.writeLines === "number" ? toolbox.writeLines : DEFAULTS.writeLines,

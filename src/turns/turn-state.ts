@@ -384,6 +384,8 @@ export const turnOptions = liveSlot("turn-presentation-options", {
   timeFormat: "auto",
   headerStyle: "inline" as HeaderStyle,
   replyMetrics: false,
+  /** A folded run's reply stands one row clear of its summary line instead of right under it. */
+  foldedReplyGap: false,
 });
 export function turnFor(message: TurnMessage | undefined): Turn | undefined {
   const key = messageKey(message);

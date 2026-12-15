@@ -324,6 +324,7 @@ function applyBaseConfig(config: TidyConfig): void {
     timeFormat: config.messageTimeFormat,
     headerStyle: config.messageHeaderStyle,
     replyMetrics: config.replyMetrics,
+    foldedReplyGap: config.foldedReplyGap,
     codeBlocks: config.codeBlocks,
     splitDiff: config.splitDiff,
     splitDiffMinWidth: config.splitDiffMinWidth,

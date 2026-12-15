@@ -4,6 +4,13 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+**`foldedReplyGap`: a blank row between a folded run's summary and its reply.** Off by default, so the reply still
+sits right under the line. Turn it on in `/tidy settings` or with `"foldedReplyGap": true`.
+
 ## [0.14.1] - 2026-12-15
 
 ### Fixed
