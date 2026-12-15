@@ -11,7 +11,7 @@ import { claimHover, hoverBand, isRowHovered, requestHoverRender } from "../hove
 import { getTheme, type ThemeLike } from "../theme-access.ts";
 import { workIn, workStamp, type LaunchedWork } from "../tools/launched-work.ts";
 import { toolKindName } from "../tools/tool-groups.ts";
-import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics } from "./turn-state.ts";
+import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics, pastReply } from "./turn-state.ts";
 import { closeThinking } from "../tools/tool-group-view.ts";
 import { toolColor } from "../tools/tool-lines.ts";
 
@@ -359,7 +359,9 @@ export function messageOnRail(component: any): boolean {
   if (!tidyEnabled.get() || turnOptions.get().collapseTurns === "off") return false;
   const turn = turnFor(component.lastMessage);
   if (!turn || folded(turn) || !hasProcess(turn)) return false;
-  return turn.outcome === "running" || messageKey(component.lastMessage) !== turn.final;
+  if (turn.outcome === "running") return true;
+  const key = messageKey(component.lastMessage);
+  return key !== turn.final && !(key !== undefined && pastReply(turn).keys.has(key));
 }
 
 /**

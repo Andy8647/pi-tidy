@@ -186,20 +186,47 @@ test("the reply is the run's last words: a tool-only step after the answer does 
   assert.equal(turn.final, messageKey(reply(100, "The build passes.")));
 });
 
-test("words written beside a call that ends the run are its reply; beside any other call they are not", () => {
+const beside = (timestamp: number, name: string): TurnMessage => ({ ...reply(timestamp, "All checks pass."), stopReason: "toolUse",
+  content: [{ type: "text", text: "All checks pass." }, { type: "toolCall", id: `c${timestamp}`, name, arguments: {} }] });
+
+test("words beside calls that ended the run are its reply, whatever the tool", () => {
   const store = new TurnStore();
-  const beside = (timestamp: number, name: string): TurnMessage => ({ ...reply(timestamp, "All checks pass."), stopReason: "toolUse",
-    content: [{ type: "text", text: "All checks pass." }, { type: "toolCall", id: `c${timestamp}`, name, arguments: {} }] });
-  for (const name of ["goal_wait", "goal_complete", "goal_blocked"]) {
-    store.begin(0); store.note(user(0)); store.note(beside(100, name));
+  for (const [index, name] of ["goal_wait", "any_terminating_tool"].entries()) {
+    const at = index * 1000;
+    store.begin(at); store.note(user(at)); store.note(beside(at + 100, name));
     const turn = store.current!;
-    store.settle(false, 500);
-    assert.equal(turn.final, messageKey(beside(100, name)), name);
+    const saved = store.settle(false, at + 500);
+    assert.equal(turn.final, messageKey(beside(at + 100, name)), name);
+    assert.equal(saved?.endedOnCalls, true, "the saved run says so");
   }
-  store.begin(1000); store.note(user(1000)); store.note(beside(1100, "read"));
-  const reading = store.current!;
-  store.settle(false, 1500);
-  assert.equal(reading.final, undefined, "words before an ordinary call are a step, not the reply");
+});
+
+test("words beside calls are a step when your message closes the run, or when it is stopped", () => {
+  const store = new TurnStore();
+  store.begin(0); store.note(user(0)); store.note(beside(100, "read"));
+  const steered = store.current!;
+  const saved = store.note(user(300), true);
+  assert.equal(steered.outcome, "completed");
+  assert.equal(steered.final, undefined, "words beside a call are a step of a run you steered");
+  assert.equal(saved?.endedOnCalls, undefined);
+  store.settle(false, 400);
+  store.begin(1000); store.note(user(1000)); store.note(beside(1100, "goal_wait"));
+  const stopped = store.current!;
+  store.settle(true, 1500);
+  assert.equal(stopped.final, undefined, "Esc while the call runs");
+});
+
+test("a resumed session reads the saved flag; an entry without it keeps words beside calls a step", () => {
+  for (const flag of [true, undefined]) {
+    const store = new TurnStore();
+    const step = beside(100, "goal_wait");
+    store.restore([
+      { type: "message", message: user(0) },
+      { type: "message", message: step },
+      { type: "custom", customType: TURN_ENTRY, data: { keys: [messageKey(user(0)), messageKey(step)], startedAt: 0, endedAt: 500, outcome: "completed", ...(flag ? { endedOnCalls: flag } : {}) } },
+    ]);
+    assert.equal(store.byMessage.get(messageKey(step)!)!.final, flag ? messageKey(step) : undefined, String(flag));
+  }
 });
 
 test("a run that failed after its words shows the failure, not the words", () => {

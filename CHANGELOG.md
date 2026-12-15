@@ -8,10 +8,13 @@ What changed in each released version of pi-tidy (published as
 
 ### Fixed
 
-- A folded run showed no reply when its answer was followed by a step that only calls a tool, such as a task-list
-  update. The reply is now the run's last words: a step with no text after them does not hide them.
-- Words written beside a call that ends the run (pi-goal's `goal_wait`, `goal_complete` and `goal_blocked`) are now
-  the run's reply. Before, a folded run that ended this way hid them.
+- A folded run showed no reply when an extension kept the run going after the answer (a job's completion message, a
+  goal's continuation) and the next step only called a tool, such as `bg_logs` or a task-list update. The reply is now
+  the run's last words: a step with no text after them does not hide them.
+- Words written beside calls that end the run (a tool that returns `terminate: true`, such as pi-goal's `goal_wait`) are
+  now the run's reply. Before, a folded run that ended this way hid them. Words beside calls are still a step when you
+  sent a message while the run was going, and in a session saved before this version. Opened, the steps and calls after
+  the reply draw below it, off the run's line.
 
 ## [0.14.2] - 2026-12-15
 
