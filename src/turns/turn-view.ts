@@ -6,13 +6,13 @@ import { canCopyText, copyText } from "../clipboard.ts";
 import { COPIED_MS, chipLabels, chipWord, quoteChip, repaintChip, ruleCodeToken, ruleRows, RULE_GLYPH, spliceQuoteChips, type ChipSpan, type CodeBlock, type CodeBlockOptions, type CodeBlocks, type QuoteChip } from "./code-blocks.ts";
 import { paint } from "../draw/paint.ts";
 import { FRAME_PADDING_Y, GAP_PART, GAP_RUN } from "../draw/rhythm.ts";
-import { optionsRevision, tidyEnabled } from "../live.ts";
+import { optionsRevision, thinkingOpen, tidyEnabled } from "../live.ts";
 import { claimHover, hoverBand, isRowHovered, requestHoverRender } from "../hover.ts";
 import { getTheme, type ThemeLike } from "../theme-access.ts";
 import { workIn, workStamp, type LaunchedWork } from "../tools/launched-work.ts";
 import { toolKindName } from "../tools/tool-groups.ts";
 import { folded, messageKey, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics } from "./turn-state.ts";
-import { closeThinking } from "../tools/tool-group-view.ts";
+import { resetThinking } from "../tools/tool-group-view.ts";
 import { toolColor } from "../tools/tool-lines.ts";
 
 const NATIVE_VIEW = Symbol.for("pi-toolbox:message-view");
@@ -526,6 +526,8 @@ function finishReplyChip(component: any, rows: readonly string[], layout: { repl
   return paintChip(component, state, rows, theme, icons);
 }
 
+const TURN_CLOSED = Symbol.for("pi-toolbox:turn-closed");
+
 /** Decorate the existing message view, never a second markdown renderer. */
 export function presentTurn(component: any, width: number, draw: (width: number, hideThinking?: boolean) => readonly string[]): readonly string[] {
   component[LAYOUT] = undefined;
@@ -538,7 +540,11 @@ export function presentTurn(component: any, width: number, draw: (width: number,
   const closed = options.collapseTurns !== "off" && folded(turn);
   // A folded turn forgets what was open inside it: the calls (see the tool frame)
   // and the thinking runs, so reopening it starts from the rows it opened with.
-  if (closed) closeThinking(component);
+  // Only reset on the open → closed transition so manual clicks on visible
+  // thinking blocks (such as the final reply's) stick across subsequent frames.
+  const wasClosed = component[TURN_CLOSED] === true;
+  component[TURN_CLOSED] = closed;
+  if (closed && !wasClosed) resetThinking(component);
   const visible = turn.outcome === "running" ? turn.latestText : turn.final ?? failedLast(turn);
   const header = options.collapseTurns !== "off" && key === turn.firstAssistant && hasProcess(turn);
   if (closed && key !== visible && !header) return [];
@@ -559,7 +565,7 @@ export function presentTurn(component: any, width: number, draw: (width: number,
     ? []
     : railed
       ? draw(Math.max(1, width - TURN_RAIL_CELLS))
-      : draw(framed ? width - 2 : width, framed);
+      : draw(framed ? width - 2 : width, framed && !thinkingOpen.get());
   const frame = options.replyStyle === "frame";
   // Measured before a rail goes on: once it is there, its `│` and a quote's border read alike.
   const ruled = code ? ruleRows(drawn, code.blocks) : { rules: [], spans: [], opens: new Map<number, number>() };
