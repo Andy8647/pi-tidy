@@ -556,14 +556,27 @@ export function closeThinking(component: any): boolean {
 }
 
 /**
+ * Runs whose `thinkingVisibilityOverrides` entry was seeded by tidy from
+ * `thinkingOpen` (index → seeded `hidden` value). Any entry missing here or
+ * differing from its recorded value was set manually or by pi, so live
+ * `thinkingOpen` toggles leave it alone until the turn folds.
+ */
+const AUTO_THOUGHT = Symbol.for("pi-toolbox:auto-thought");
+
+/**
  * Forget any manual thinking toggles on a message so reopening its turn starts
  * from the configured default (`thinkingOpen`).
  */
 export function resetThinking(component: any): boolean {
-  const hasOverride = (component?.thinkingVisibilityOverrides?.size ?? 0) > 0;
-  if (component?.[THOUGHT_OPEN] === undefined && !hasOverride) return false;
+  const auto = component?.[AUTO_THOUGHT] as Map<number, boolean> | undefined;
+  const overrides = component?.thinkingVisibilityOverrides as Map<number, boolean> | undefined;
+  const hasManualOverride = overrides
+    ? [...overrides.entries()].some(([index, hidden]) => !auto || auto.get(index) !== hidden)
+    : false;
+  if (component?.[THOUGHT_OPEN] === undefined && !hasManualOverride) return false;
   component[THOUGHT_OPEN] = undefined;
-  component.thinkingVisibilityOverrides?.clear?.();
+  auto?.clear?.();
+  overrides?.clear?.();
   component.updateContent?.(component.lastMessage);
   component.invalidate?.();
   return true;
@@ -932,12 +945,24 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
   const runs = thinkingRuns(component.lastMessage);
   const overrides = component.thinkingVisibilityOverrides as Map<number, boolean> | undefined;
   const defaultOpen = thinkingOpen.get();
-  if (theme && !hideThinking && defaultOpen && component.hideThinkingBlock) {
+  if (theme && !hideThinking && runs.length > 0 && overrides) {
+    const auto: Map<number, boolean> = (component[AUTO_THOUGHT] ??= new Map<number, boolean>());
+    const targetHidden = !defaultOpen;
     let rebuilt = false;
     for (let i = 0; i < runs.length; i++) {
-      if (!overrides?.has?.(i)) {
-        overrides?.set?.(i, false);
-        rebuilt = true;
+      const hadOverride = overrides.has(i);
+      const isAuto = hadOverride && auto.has(i) && auto.get(i) === overrides.get(i);
+      // Leave entries set manually (or by pi directly) untouched.
+      if (hadOverride && !isAuto) continue;
+      const currentHidden = hadOverride ? overrides.get(i) : component.hideThinkingBlock === true;
+      if (!hadOverride || overrides.get(i) !== targetHidden) {
+        overrides.set(i, targetHidden);
+        auto.set(i, targetHidden);
+        // Rebuild immediately when opening hidden thinking (pi only built a
+        // label, not Markdown) or when a live setting toggle flips an already
+        // seeded run; first-frame folding only seeds the map so subsequent
+        // streaming updates skip Markdown without an extra frame-1 rebuild.
+        if ((currentHidden && !targetHidden) || (isAuto && currentHidden !== targetHidden)) rebuilt = true;
       }
     }
     if (rebuilt) {
@@ -1024,6 +1049,7 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
     view.addChild(new MouseRegion({ render: () => rows, invalidate() {} }, (event) => {
       if (event.type !== "click" || event.button !== "left") return undefined;
       // The title and its entire box are one native click region.
+      (component[AUTO_THOUGHT] as Map<number, boolean> | undefined)?.delete(index);
       overrides?.set?.(index, open);
       component.updateContent?.(component.lastMessage);
       component.invalidate?.();
@@ -1035,7 +1061,7 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
   if (tail.length > 0) view.addChild({ render: () => tail, invalidate() {} });
   // A view built for this call alone: its rows are ours to mark, not a cache pi keeps.
   const rendered = view.render(width) as string[];
-  if (!lines && rendered.length) {
+  if (!lines && rendered.length && !component.hasToolCalls) {
     rendered[0] = "\x1b]133;A\x07" + rendered[0];
     rendered[rendered.length - 1] = "\x1b]133;B\x07\x1b]133;C\x07" + rendered[rendered.length - 1];
   }
@@ -1116,7 +1142,8 @@ function wrapBoundaryRender(
       // The same native view owns both rendering and mouse geometry.
       const turn = turnOptions.get().collapseTurns !== "off" ? turnFor(this.lastMessage) : undefined;
       const foldedTurn = !!turn && folded(turn);
-      const hide = hideThinking || (foldedTurn && !thinkingOpen.get());
+      const isFinalReply = !!turn && turn.outcome !== "running" && messageKey(this.lastMessage) === turn.final;
+      const hide = hideThinking || (foldedTurn && !(thinkingOpen.get() && isFinalReply));
       const skipThinking = hide && Array.isArray(this.contentContainer?.children);
       return restyleThinking(this, skipThinking ? undefined : render.call(this, room, ...args.slice(1)), room, how === "rethink" || how === "plain", hide);
     };

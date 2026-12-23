@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { AssistantMessageComponent, initTheme, ToolExecutionComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, Markdown } from "@earendil-works/pi-tui";
 import { patchToolBoxFrames } from "../src/frame.ts";
 import { thinkingOpen, tidyEnabled } from "../src/live.ts";
 import { resetGroups } from "../src/tools/tool-groups.ts";
@@ -327,4 +327,113 @@ test("thinkingOpen: a folded turn hides intermediate thinking, while final reply
   clickLine(chat, (line) => line.includes("Final trace first paragraph"));
   const afterFold = renderFrames(chat).join("\n");
   assert.ok(!afterFold.includes("Final trace unique tail."), afterFold);
+});
+
+test("thinkingOpen: a live-folded running turn hides intermediate thinking until opened", () => {
+  resetState({ thinkingOpen: true, groupOpen: false, collapseTurns: "live", frameFinalReply: true });
+  const store = new TurnStore();
+  turnStore.set(store);
+
+  const user = { role: "user", content: "Inspect it", timestamp: 1000 };
+  const step1 = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    content: [{ type: "thinking", thinking: LONG_THOUGHT }, { type: "toolCall", id: "b1", name: "bash", arguments: {} }],
+    stopReason: "toolUse",
+    timestamp: 1100,
+  };
+  const step2 = {
+    role: "assistant",
+    provider: "anthropic",
+    model: "claude-sonnet-4-5",
+    content: [
+      { type: "thinking", thinking: "Live step first paragraph long enough to truncate cleanly in the preview row.\n\nLive step unique tail." },
+      { type: "text", text: "Mid-run progress." },
+      { type: "toolCall", id: "r1", name: "read", arguments: {} },
+    ],
+    stopReason: "toolUse",
+    timestamp: 1200,
+  };
+
+  store.begin(1000);
+  store.note(user);
+  store.note(step1);
+  store.note(step2);
+
+  const chat = new Container();
+  chat.addChild(new UserMessageComponent("Inspect it"));
+  chat.addChild(new AssistantMessageComponent(step1 as any));
+  chat.addChild(tool("bash", "b1", { command: "ls" }));
+  chat.addChild(new AssistantMessageComponent(step2 as any));
+  chat.addChild(tool("read", "r1", { path: "/tmp/a.ts" }));
+
+  const foldedRunning = renderFrames(chat).join("\n");
+  assert.ok(foldedRunning.includes("running"), foldedRunning);
+  assert.ok(foldedRunning.includes("Mid-run progress."), foldedRunning);
+  assert.ok(!foldedRunning.includes("Live step unique tail."), foldedRunning);
+  assert.ok(!foldedRunning.includes("Second paragraph with the full trace details."), foldedRunning);
+
+  // Opening the running turn shows the step's thinking open.
+  clickLine(chat, (line) => line.includes("running"));
+  const openedRunning = renderFrames(chat).join("\n");
+  assert.ok(openedRunning.includes("Live step unique tail."), openedRunning);
+});
+
+test("thinkingOpen: toggling off folds untouched messages even when pi's hideThinkingBlock is true", () => {
+  resetState({ thinkingOpen: true });
+  const chat = new Container();
+  chat.addChild(new AssistantMessageComponent({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: "Long first paragraph so the folded preview row truncates.\n\nUNIQUE_TAIL_HIDE_TRUE" },
+      { type: "text", text: "Answer." },
+    ],
+    stopReason: "stop",
+  } as any, true));
+
+  assert.ok(renderFrames(chat).join("\n").includes("UNIQUE_TAIL_HIDE_TRUE"));
+  thinkingOpen.set(false);
+  assert.ok(!renderFrames(chat).join("\n").includes("UNIQUE_TAIL_HIDE_TRUE"));
+  thinkingOpen.set(true);
+  assert.ok(renderFrames(chat).join("\n").includes("UNIQUE_TAIL_HIDE_TRUE"));
+});
+
+test("thinkingOpen: default off seeds pi overrides so streaming thinking skips full Markdown renders", () => {
+  resetState({ thinkingOpen: false });
+  let mdRenders = 0;
+  const origRender = Markdown.prototype.render;
+  Markdown.prototype.render = function (w: number) {
+    mdRenders++;
+    return origRender.call(this, w);
+  };
+  try {
+    const msg: any = { role: "assistant", content: [{ type: "thinking", thinking: "Step 0" }], stopReason: "stop" };
+    const comp = new AssistantMessageComponent(msg, false);
+    let txt = "";
+    for (let i = 0; i < 30; i++) {
+      txt += `\n\nParagraph ${i}: **bold** and \`code\` reasoning.`;
+      msg.content = [{ type: "thinking", thinking: txt }];
+      comp.updateContent(msg, true);
+      comp.render(WIDTH);
+    }
+    assert.ok(mdRenders <= 4, `expected folded streaming thinking to skip Markdown renders, got ${mdRenders}`);
+  } finally {
+    Markdown.prototype.render = origRender;
+  }
+});
+
+test("thinkingOpen: rebuilding hidden thinking on a tool-calling step does not inject OSC 133 markers", () => {
+  resetState({ thinkingOpen: true, groupOpen: true });
+  const comp = new AssistantMessageComponent({
+    role: "assistant",
+    content: [
+      { type: "thinking", thinking: LONG_THOUGHT },
+      { type: "text", text: "Checking." },
+      { type: "toolCall", id: "b1", name: "bash", arguments: {} },
+    ],
+    stopReason: "toolUse",
+  } as any, true);
+  const raw = comp.render(WIDTH).join("\n");
+  assert.ok(!raw.includes("\x1b]133;"), `tool-calling step should not emit OSC 133 markers: ${JSON.stringify(raw)}`);
 });
