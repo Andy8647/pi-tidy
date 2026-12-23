@@ -42,6 +42,8 @@ export interface Turn {
   startedAt?: number;
   endedAt?: number;
   outcome: TurnOutcome;
+  /** The run settled on its own with calls in its last message: those calls ended it (a tool's `terminate`). */
+  endedOnCalls?: boolean;
   toolMs?: number;
   open?: boolean;
   /** Bumped on every mutation, so a per-frame summary can tell it went stale. */
@@ -53,6 +55,8 @@ export interface SavedTurn {
   endedAt: number;
   outcome: TurnOutcome;
   toolMs?: number;
+  /** Set only when true. An entry without it is read as before: words beside calls are a step. */
+  endedOnCalls?: true;
 }
 export const TURN_ENTRY = "pi-tidy:turn";
 
@@ -128,7 +132,16 @@ function finishText(turn: Turn): void {
     else if (last.stopReason === "aborted") turn.outcome = "interrupted";
     else if (last.stopReason === "length") turn.outcome = "incomplete";
   }
-  turn.final = last && hasText(last) && !last.content.some((block: any) => block.type === "toolCall") ? turn.lastAssistant : undefined;
+  // The reply is the run's last words: a later tool-only step (a task-list update) must not hide it.
+  // Words beside calls are a step, unless those calls ended the run. A run that failed or was
+  // stopped after its words shows that, not the words before it.
+  let words: string | undefined;
+  for (const [key, message] of turn.messages) if (message.role === "assistant" && hasText(message)) words = key;
+  const said = words === undefined ? undefined : turn.messages.get(words);
+  const hasCalls = said?.content.some((block: any) => block.type === "toolCall") ?? false;
+  const isLast = words === turn.lastAssistant;
+  const failed = !isLast && ["error", "interrupted", "incomplete"].includes(turn.outcome);
+  turn.final = words !== undefined && !failed && (!hasCalls || (isLast && turn.endedOnCalls === true)) ? words : undefined;
 }
 
 /** Session-scoped state; messages and tools bind once, not by render order. */
@@ -176,7 +189,7 @@ export class TurnStore {
     if (message.role === "user" && this.current.firstAssistant !== undefined) {
       // End the segment where the message was typed, not where it was delivered:
       // the two then meet, and neither one claims the other's time.
-      const saved = this.settle(false, message.timestamp ?? Date.now());
+      const saved = this.settle(false, message.timestamp ?? Date.now(), true);
       if (saved) { this.begin(saved.endedAt); closed = saved; }
     }
     const turn = this.current;
@@ -300,13 +313,16 @@ export class TurnStore {
     if (turn === this.current && this.pendingLlmAt !== undefined) intervals.push([this.pendingLlmAt, now]);
     return intervals.length ? unionMs(intervals) : undefined;
   }
-  settle(aborted: boolean, now = Date.now()): SavedTurn | undefined {
+  /** `steered`: your message closed the run, so calls in its last message are a step it never finished. */
+  settle(aborted: boolean, now = Date.now(), steered = false): SavedTurn | undefined {
     const turn = this.current;
     if (!turn) return undefined;
     turn.version = (turn.version ?? 0) + 1;
-    const reason = turn.lastAssistant && turn.messages.get(turn.lastAssistant)?.stopReason;
+    const lastStep = turn.lastAssistant ? turn.messages.get(turn.lastAssistant) : undefined;
+    const reason = lastStep?.stopReason;
     turn.outcome = aborted || this.settlementOutcome === "aborted" || reason === "aborted" ? "interrupted"
       : this.settlementOutcome === "error" || reason === "error" ? "error" : reason === "length" ? "incomplete" : "completed";
+    turn.endedOnCalls = !steered && turn.outcome === "completed" && !!lastStep?.content?.some((block: any) => block.type === "toolCall");
     turn.endedAt = now;
     turn.toolMs = this.toolTime(turn, now);
     finishText(turn);
@@ -316,7 +332,8 @@ export class TurnStore {
     this.pendingRequestAt = undefined;
     this.pendingFirstTokenAt = undefined;
     this.pendingStepKey = undefined;
-    return { keys: [...turn.messages.keys()], startedAt: turn.startedAt!, endedAt: now, outcome: turn.outcome, toolMs: turn.toolMs };
+    return { keys: [...turn.messages.keys()], startedAt: turn.startedAt!, endedAt: now, outcome: turn.outcome, toolMs: turn.toolMs,
+      ...(turn.endedOnCalls ? { endedOnCalls: true as const } : {}) };
   }
   private noteNested(message: TurnMessage): void {
     if (message.role !== "toolResult" || !message.toolCallId) return;
@@ -376,7 +393,7 @@ export class TurnStore {
           this.byMessage.set(key, turn);
         }
         for (const turn of segments) turn.outcome = "unknown";
-        Object.assign(segments[segments.length - 1]!, { endedAt: saved.endedAt, outcome: saved.outcome,
+        Object.assign(segments[segments.length - 1]!, { endedAt: saved.endedAt, outcome: saved.outcome, endedOnCalls: saved.endedOnCalls === true,
           toolMs: segments.length === 1 && typeof saved.toolMs === "number" && Number.isFinite(saved.toolMs) && saved.toolMs >= 0
             ? saved.toolMs : undefined });
         for (const turn of segments) {
@@ -429,11 +446,35 @@ export function expandTurnForTool(id: string | undefined, open: boolean): void {
   const turn = turnStore.get().byTool.get(id);
   if (turn) turn.open = open;
 }
-/** The call belongs to a turn that is open, so it hangs on that turn's rail. */
+const after = new WeakMap<Turn, { version: number | undefined; keys: Set<string>; tools: Set<string> }>();
+
+/**
+ * What an open run draws after its reply: the steps that came after it, and the calls
+ * of the reply and of those steps. They sit below the reply's closing edge, so they
+ * draw plain instead of on the run's line.
+ */
+export function pastReply(turn: Turn): { keys: ReadonlySet<string>; tools: ReadonlySet<string> } {
+  const cached = after.get(turn);
+  if (cached && cached.version === turn.version) return cached;
+  const keys = new Set<string>();
+  const tools = new Set<string>();
+  let seen = false;
+  for (const [key, message] of turn.messages) {
+    if (key === turn.final) seen = true;
+    else if (seen) keys.add(key);
+    if (seen && message.role === "assistant") {
+      for (const block of message.content ?? []) if (block.type === "toolCall") tools.add(block.id);
+    }
+  }
+  const value = { version: turn.version, keys, tools };
+  after.set(turn, value);
+  return value;
+}
+/** The call belongs to a turn that is open, and not past its reply, so it hangs on that turn's rail. */
 export function railTurnTool(id: string | undefined): boolean {
   if (!id || turnOptions.get().collapseTurns === "off") return false;
   const turn = turnStore.get().byTool.get(id);
-  return !!turn && !folded(turn);
+  return !!turn && !folded(turn) && !pastReply(turn).tools.has(id);
 }
 export function hideTurnTool(id: string | undefined): boolean {
   if (!id || turnOptions.get().collapseTurns === "off") return false;

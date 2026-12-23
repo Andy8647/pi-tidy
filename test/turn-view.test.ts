@@ -829,3 +829,35 @@ test("the reply's name is the one accent, and its edges are the chrome grey", ()
   assert.ok(painted.every((text) => /^[\uE000-\uF8FF\u{F0000}-\u{FFFFF}]+$/u.test(text)), JSON.stringify(painted));
 });
 
+test("opened, a step after the reply and its calls draw below the reply, off the run's line", () => {
+  resetGroups();
+  patchToolBoxFrames({ groupTools: true, groupOpen: true, icons: false, splitDiff: true });
+  turnOptions.set({ ...turnOptions.get(), collapseTurns: "afterRun", frameFinalReply: true, icons: false, replyStyle: "frame" });
+  const store = new TurnStore(); turnStore.set(store);
+  const answer: any = { ...final, timestamp: 1200 };
+  const later: any = { ...first, timestamp: 1400, content: [{ type: "toolCall", id: "t", name: "read", arguments: { path: `${cwd}/src/b.ts` } }] };
+  store.begin(1000); store.note(user); store.note(first); store.note(answer); store.note(later);
+  store.note({ role: "toolResult", toolCallId: "t", toolName: "read", timestamp: 1450, isError: false } as any);
+  store.settle(false, 1800);
+  const chat = new Container();
+  chat.addChild(new UserMessageComponent("Fix this"));
+  const tool = (id: string, args: any) => {
+    const component = new ToolExecutionComponent("read", id, args, {}, createReadToolDefinition(cwd) as any, ui, cwd);
+    component.setExpanded(false); component.setArgsComplete(); component.markExecutionStarted();
+    component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false, durationMs: 10 });
+    return component;
+  };
+  chat.addChild(new AssistantMessageComponent(first, true)); chat.addChild(tool("a", first.content[2].arguments));
+  chat.addChild(new AssistantMessageComponent(answer, true));
+  chat.addChild(new AssistantMessageComponent(later, true)); chat.addChild(tool("t", later.content[0].arguments));
+  const turn = store.byMessage.get(messageKey(answer)!)!;
+  assert.equal(turn.final, messageKey(answer));
+  turn.open = true;
+  const rows = frame(chat);
+  const bottom = rows.findIndex((line) => line.startsWith("╰"));
+  assert.ok(bottom > 0, rows.join("\n"));
+  const below = rows.slice(bottom + 1).filter((line) => line.trim());
+  assert.ok(below.length > 0, `the later call still draws:\n${rows.join("\n")}`);
+  assert.ok(below.every((line) => !line.startsWith("│")), `nothing below the reply hangs on the line:\n${rows.join("\n")}`);
+});
+

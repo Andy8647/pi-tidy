@@ -84,6 +84,11 @@ export interface TidyConfig {
    * header or `ctrl+o`'s collapse-all stays folded.
    */
   groupOpen: boolean;
+  /**
+   * Start thinking blocks open instead of folded to a single `thinking` row.
+   * Clicking an opened thinking block still folds it back.
+   */
+  thinkingOpen: boolean;
   /** Rows a group's call may take: 2 lets one that does not fit go on to a second. */
   toolRowLines: 1 | 2;
   /**
@@ -207,6 +212,7 @@ const DEFAULTS: TidyConfig = {
   writeLines: PI_WRITE_PREVIEW_LINES,
   groupTools: true,
   groupOpen: false,
+  thinkingOpen: false,
   toolRowLines: 1,
   alwaysShowTools: ["edit", "write"],
   backgroundJobs: true,
@@ -339,6 +345,7 @@ export function parseConfig(toolbox: any): TidyConfig {
     writeLines: typeof toolbox?.writeLines === "number" ? toolbox.writeLines : DEFAULTS.writeLines,
     groupTools: typeof toolbox?.groupTools === "boolean" ? toolbox.groupTools : DEFAULTS.groupTools,
     groupOpen: typeof toolbox?.groupOpen === "boolean" ? toolbox.groupOpen : DEFAULTS.groupOpen,
+    thinkingOpen: typeof toolbox?.thinkingOpen === "boolean" ? toolbox.thinkingOpen : DEFAULTS.thinkingOpen,
     toolRowLines: toolbox?.toolRowLines === 2 ? 2 : DEFAULTS.toolRowLines,
     alwaysShowTools: Array.isArray(toolbox?.alwaysShowTools)
       ? toolbox.alwaysShowTools.filter((name: unknown): name is string => typeof name === "string")
