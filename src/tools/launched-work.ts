@@ -409,6 +409,15 @@ function toSaved(work: LaunchedWork, extension: string | undefined): SavedJob {
 const STARTED = [processStarted, extensionStarted, savedJobs];
 const REPORTED = [processReported, delegateReported, extensionReported];
 
+/**
+ * Whether a message reports on work a call launched: it hangs under that call,
+ * so nothing else needs to fold it. Reads only the message, records nothing.
+ */
+export function reportsOnWork(message: unknown): boolean {
+  const record = fields(message);
+  return !!record && REPORTED.some((reader) => reader(record as ReportMessage).length > 0);
+}
+
 // ═══════════════════════════════════════════════════════════════════════════
 // Store
 // ═══════════════════════════════════════════════════════════════════════════

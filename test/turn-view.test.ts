@@ -12,6 +12,7 @@ import { paint } from "../src/draw/paint.ts";
 import { folded, messageKey, TurnStore, TURN_ENTRY, turnOptions, turnStore, type CollapseTurns } from "../src/turns/turn-state.ts";
 import { joinBoxCorners, replyLabel, summaryLine, railRows } from "../src/turns/turn-view.ts";
 import { getTheme } from "../src/theme-access.ts";
+import { foldExtrasOptions, promptPatterns } from "../src/turns/turn-extras.ts";
 import { noteRenderedResult, noteReport, resetWork } from "../src/tools/launched-work.ts";
 
 initTheme("dark");
@@ -712,6 +713,21 @@ test("rhythm: foldedReplyGap puts one blank row between a folded summary and its
     assert.equal(reply, summary + 2, `then the reply:\n${rows.join("\n")}`);
   } finally {
     turnOptions.set({ ...turnOptions.get(), foldedReplyGap: false });
+  }
+});
+
+test("rhythm: a run whose prompt is a folded extension prompt stands two rows clear, like one nothing of yours started", () => {
+  const { chat } = fixture();
+  foldExtrasOptions.set({ notices: false, messages: [], prompts: promptPatterns(["^Fix this"]) });
+  try {
+    // The prompt's own row is gone while folded (turn-extras.ts hides it with its blank).
+    chat.removeChild(chat.children[0]!);
+    const rows = frame(chat);
+    const summary = rows.findIndex((line) => line.includes("took"));
+    assert.equal(summary, 2, rows.join("\n"));
+    assert.deepEqual(rows.slice(0, 2), ["", ""]);
+  } finally {
+    foldExtrasOptions.set({ notices: false, messages: [], prompts: [] });
   }
 });
 

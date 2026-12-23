@@ -28,6 +28,7 @@ import { agentRunning, chromeStyle, liveSlot, tidyEnabled } from "./live.ts";
 import { openTidySettingsPopup } from "./settings-popup.ts";
 import { patchBashExecutions } from "./messages/bash-mode-frame.ts";
 import { patchErrorLines } from "./messages/error-lines.ts";
+import { foldExtrasOptions, installFoldExtras, promptPatterns, watchInput } from "./turns/turn-extras.ts";
 import { installRunGaps } from "./messages/user-message.ts";
 import { restoreColor, withHexSwatchesCached } from "./messages/hex-swatches.ts";
 import { transformLatexEnvironmentsCached } from "./messages/latex-environments.ts";
@@ -387,6 +388,13 @@ function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
     // pi's non-tool error rows: one framed row per failure instead of one per
     // retry attempt.
     patchErrorLines({ enabled: config.dedupeErrors });
+    // Notices, extension messages and extension prompts that fold into their run.
+    foldExtrasOptions.set({
+      notices: config.enabled && config.foldNotices,
+      messages: config.enabled ? config.foldMessages : [],
+      prompts: config.enabled ? promptPatterns(config.foldPrompts) : [],
+    });
+    installFoldExtras();
   } catch (error) {
     console.debug("[pi-tidy] message box frame patch failed:", error);
   }
@@ -569,6 +577,8 @@ export default function (pi: ExtensionAPI): void {
   // arguments by call id: codemode's own record clips them at 200 characters.
   pi.on("message_start", ({ message }) => noteHostRecord(message));
   pi.on("session_start", (_event, ctx) => resetHostRecords(ctx.sessionManager.getBranch()));
+  // Enter ends the time an idle notice still joins the run before it (turn-extras.ts).
+  pi.on("session_start", (_event, ctx) => { if (ctx.hasUI) watchInput(ctx.ui as any); });
   pi.on("session_tree", (_event, ctx) => resetHostRecords(ctx.sessionManager.getBranch()));
   // Work a call launched that reports back later (launched-work.ts): rebuilt
   // from each session and branch, kept current from results and messages.

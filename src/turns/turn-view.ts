@@ -9,11 +9,12 @@ import { FRAME_PADDING_Y, GAP_PART, GAP_RUN } from "../draw/rhythm.ts";
 import { optionsRevision, thinkingOpen, tidyEnabled } from "../live.ts";
 import { claimHover, hoverBand, isRowHovered, requestHoverRender } from "../hover.ts";
 import { getTheme, type ThemeLike } from "../theme-access.ts";
-import { workIn, workStamp, type LaunchedWork } from "../tools/launched-work.ts";
+import { workIn, workStamp } from "../tools/launched-work.ts";
 import { toolKindName } from "../tools/tool-groups.ts";
 import { folded, messageKey, pastReply, turnFor, turnOptions, turnStore, type Turn, type TurnLlmMetrics } from "./turn-state.ts";
 import { resetThinking } from "../tools/tool-group-view.ts";
 import { toolColor } from "../tools/tool-lines.ts";
+import { extraCounts, extraKind, hasExtras } from "./turn-extras.ts";
 
 const NATIVE_VIEW = Symbol.for("pi-toolbox:message-view");
 export const TURN_LAYOUT = Symbol.for("pi-tidy:turn-layout");
@@ -81,14 +82,18 @@ function replyTail(message: any, turn: Turn, theme: ThemeLike, options: { timeFo
 }
 export function hasProcess(turn: Turn): boolean {
   const cached = processCache.get(turn);
-  if (cached && cached.version === turn.version) return cached.value;
+  // The options count too: a fold setting turned off changes what the run holds on screen.
+  const revision = optionsRevision();
+  if (cached && cached.version === turn.version && cached.revision === revision) return cached.value;
   const value = hasProcessUncached(turn);
-  processCache.set(turn, { version: turn.version, value });
+  processCache.set(turn, { version: turn.version, revision, value });
   return value;
 }
-const processCache = new WeakMap<Turn, { version: number | undefined; value: boolean }>();
+const processCache = new WeakMap<Turn, { version: number | undefined; revision: number; value: boolean }>();
 function hasProcessUncached(turn: Turn): boolean {
   if (["error", "interrupted", "incomplete"].includes(turn.outcome) || turn.tools.size > 0) return true;
+  // What folds into the run (turn-extras.ts) needs the line it is counted on, and the click that opens it.
+  if (hasExtras(turn)) return true;
   let texts = 0;
   for (const message of turn.messages.values()) if (message.role === "assistant") {
     if (["error", "aborted", "length"].includes(message.stopReason ?? "")) return true;
@@ -121,8 +126,8 @@ export function summaryLine(turn: Turn, theme: ThemeLike, width: number, hovered
 }
 const summaryCache = new WeakMap<Turn, { version: number | undefined; tick: number; width: number; hovered: boolean; folded: boolean; color: string; delegates: number; revision: number; line: string }>();
 
-/** `1 job`, `2 sub-agents`. */
-function plural(count: number, kind: LaunchedWork["kind"]): string {
+/** `1 job`, `2 sub-agents`, `3 notices`. */
+function plural(count: number, kind: string): string {
   return `${count} ${kind}${count === 1 ? "" : "s"}`;
 }
 
@@ -195,6 +200,11 @@ function buildSummaryLine(turn: Turn, theme: ThemeLike, width: number, hovered: 
     // A job's matched lines hang on its row, which a folded turn does not draw.
     const notes = work.reduce((sum, each) => sum + (each.kind === "job" ? each.lines?.length ?? 0 : 0), 0);
     if (notes) add(theme.fg("muted", `${notes} matched`));
+    // Prompts, messages and notices folded into the run (turn-extras.ts): the count is their only sign.
+    const extras = extraCounts(turn);
+    if (extras.prompts) add(theme.fg("muted", plural(extras.prompts, "prompt")));
+    if (extras.messages) add(theme.fg("muted", plural(extras.messages, "message")));
+    if (extras.notices) add(theme.fg("muted", plural(extras.notices, "notice")));
   }
   const separator = theme.fg("muted", " · ");
   const plain = parts.join(separator);
@@ -606,7 +616,9 @@ export function presentTurn(component: any, width: number, draw: (width: number,
   }
   // A run's first rows stand clear of your message, or, when nothing of yours started
   // it (a job's notification did), of the run before.
-  const runGap = key === turn.firstAssistant ? (turn.root ? GAP_PART : GAP_RUN) : 0;
+  // A folded extension prompt (turn-extras.ts) hides with its own gap, so that run stands clear the same way.
+  const yours = turn.root && !(closed && extraKind(turn.messages.get(turn.root)) === "prompt");
+  const runGap = key === turn.firstAssistant ? (yours ? GAP_PART : GAP_RUN) : 0;
   // Inside the process, a step that says something — its thinking, its text, then the
   // calls it makes — stands one row clear of the step before it. A step with no text
   // has its thought inside the group of its calls, so it adds no gap of its own. The

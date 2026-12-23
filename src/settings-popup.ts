@@ -159,6 +159,7 @@ export const TIDY_SETTINGS: readonly TidySettingSpec[] = [
   booleanSpec("hexSwatches", "Paint a colored dot in front of hex, rgb(), and hsl() colors in messages"),
   booleanSpec("frameMessages", "Style compaction, branch, custom extension messages, and ! bash runs"),
   booleanSpec("dedupeErrors", "Fold repeated retry error rows into one framed row with ×N"),
+  booleanSpec("foldNotices", "Fold extension info notices into the run they arrived in"),
   booleanSpec("cleanCopy", "Strip tidy frames and rails when copying fullscreen selections"),
   booleanSpec("backgroundJobs", "Show a background job's live state on a row under the call that started it"),
   booleanSpec("hideJobNotifications", "Don't draw a job's or sub-agent's report again while its call is on screen"),
