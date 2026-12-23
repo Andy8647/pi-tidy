@@ -6,6 +6,10 @@ What changed in each released version of pi-tidy (published as
 
 ## [Unreleased]
 
+### Added
+
+- **`thinkingOpen` setting** (default `false`). Setting `thinkingOpen: true` starts thinking blocks open instead of folded to a single `thinking` row, across standalone messages, open tool groups, and settled final replies. Clicking an opened thinking block still folds it back, and `thinkingOpen: false` keeps the existing folded behaviour.
+
 ### Fixed
 
 - A folded run showed no reply when an extension kept the run going after the answer (a job's completion message, a

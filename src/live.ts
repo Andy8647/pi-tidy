@@ -99,3 +99,11 @@ export const agentRunning = liveSlot("agent-running", false);
  * render patch installed by the previous one is what asks for new groups.
  */
 export const groupOpen = liveSlot("group-open", false);
+
+/**
+ * `tidy.thinkingOpen`: whether thinking blocks start open instead of folded to
+ * a single row. A slot for the same reason as `groupOpen`: `/reload` pushes
+ * the setting from a fresh module instance, while the render patches installed
+ * by the previous one keep reading it.
+ */
+export const thinkingOpen = liveSlot("thinking-open", false);

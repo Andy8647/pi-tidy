@@ -13,7 +13,7 @@
 import { MouseRegion, Spacer, visibleWidth, Container, type TuiMouseEvent } from "@earendil-works/pi-tui";
 import { AssistantMessageComponent, UserMessageComponent } from "@earendil-works/pi-coding-agent";
 import { ANIMATE_MS, closeWork, spinnerFrame, workFor, type LaunchedWork } from "./launched-work.ts";
-import { optionsRevision, tidyEnabled } from "../live.ts";
+import { optionsRevision, thinkingOpen, tidyEnabled } from "../live.ts";
 import {
   hoverBand,
   hoverIsTracked,
@@ -542,11 +542,28 @@ type CarrierClickMap = { header: number | null; from: number; to: number };
  * anything was open.
  */
 export function closeThinking(component: any): boolean {
-  if (component?.[THOUGHT_OPEN] !== true) return false;
+  const open = component?.[THOUGHT_OPEN] === undefined
+    ? thinkingOpen.get()
+    : component[THOUGHT_OPEN] === true;
+  if (!open) return false;
   const overrides = component.thinkingVisibilityOverrides;
   const runs = Math.max(1, thinkingRuns(component.lastMessage).length);
   for (let i = 0; i < runs; i++) overrides?.set?.(i, true);
   component[THOUGHT_OPEN] = false;
+  component.updateContent?.(component.lastMessage);
+  component.invalidate?.();
+  return true;
+}
+
+/**
+ * Forget any manual thinking toggles on a message so reopening its turn starts
+ * from the configured default (`thinkingOpen`).
+ */
+export function resetThinking(component: any): boolean {
+  const hasOverride = (component?.thinkingVisibilityOverrides?.size ?? 0) > 0;
+  if (component?.[THOUGHT_OPEN] === undefined && !hasOverride) return false;
+  component[THOUGHT_OPEN] = undefined;
+  component.thinkingVisibilityOverrides?.clear?.();
   component.updateContent?.(component.lastMessage);
   component.invalidate?.();
   return true;
@@ -604,10 +621,17 @@ function renderCarrier(component: any, width: number): BoundaryDraw {
   // `thinkingVisibilityOverrides` is pi's own per-run switch: false = shown, and
   // pi renders the markdown itself. We flip the same map, so its click and
   // ours can never disagree about what is open.
-  const open = component[THOUGHT_OPEN] === true && component.thinkingVisibilityOverrides?.get?.(0) === false;
-  if (component[THOUGHT_OPEN] && !open) {
+  const open = component[THOUGHT_OPEN] === undefined
+    ? thinkingOpen.get()
+    : component[THOUGHT_OPEN] === true && component.thinkingVisibilityOverrides?.get?.(0) === false;
+  if (component[THOUGHT_OPEN] === true && !open) {
     // pi's own click on the expanded text folded it again; follow it.
     component[THOUGHT_OPEN] = false;
+  }
+  if (open && component.hideThinkingBlock && component.thinkingVisibilityOverrides?.get?.(0) !== false) {
+    const overrides = component.thinkingVisibilityOverrides;
+    for (let i = 0; i < Math.max(1, runs.length); i++) overrides?.set?.(i, false);
+    component.updateContent?.(component.lastMessage);
   }
   // Folded, a live run is a sliding window: one row, newest words, so the group
   // says what it is working on without being opened. The animation lives on the
@@ -752,7 +776,9 @@ function installCarrierMouse(component: any): void {
     // Only its own rows: the summary line is a second target on the same
     // component, and an expanded run beside it used to eat the header's click
     // (the group stayed open and the reasoning folded instead).
-    const expanded = component[THOUGHT_OPEN] && component.thinkingVisibilityOverrides?.get?.(0) === false;
+    const expanded = component[THOUGHT_OPEN] === undefined
+      ? thinkingOpen.get()
+      : component[THOUGHT_OPEN] === true && component.thinkingVisibilityOverrides?.get?.(0) === false;
     if (expanded && row === "row") {
       closeThinking(component);
       setHover(null, null);
@@ -902,10 +928,26 @@ function installMessageMouse(component: any): void {
 }
 
 function restyleThinking(component: any, lines: readonly string[] | undefined, width: number, rethink: boolean, hideThinking = false): readonly string[] {
+  const theme = rethink ? getTheme() : undefined;
+  const runs = thinkingRuns(component.lastMessage);
+  const overrides = component.thinkingVisibilityOverrides as Map<number, boolean> | undefined;
+  const defaultOpen = thinkingOpen.get();
+  if (theme && !hideThinking && defaultOpen && component.hideThinkingBlock) {
+    let rebuilt = false;
+    for (let i = 0; i < runs.length; i++) {
+      if (!overrides?.has?.(i)) {
+        overrides?.set?.(i, false);
+        rebuilt = true;
+      }
+    }
+    if (rebuilt) {
+      component.updateContent?.(component.lastMessage);
+      lines = undefined;
+    }
+  }
   const kids = component.contentContainer?.children;
   // If pi's structure changes, keep both its rendering and mouse routing intact.
   if (!Array.isArray(kids)) return lines ?? [];
-  const theme = rethink ? getTheme() : undefined;
   if (kids.length === 0) {
     // pi creates no child until there is text. This transient row is neither
     // clickable nor a run to count, and never goes into the transcript.
@@ -914,11 +956,6 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
     if (!theme || elapsed === undefined) return lines ?? [];
     const row = formatThoughtLine(`${Math.floor(elapsed / 1000)}s`, theme, { thinkingColor: thinkingColorFor(), spinner: thinkingSpinner(now) });
     return [clipToWidth(row, width, "…")];
-  }
-  const runs = thinkingRuns(component.lastMessage);
-  const overrides = component.thinkingVisibilityOverrides as Map<number, boolean> | undefined;
-  if (theme) {
-    for (let i = 0; i < runs.length; i++) if (!overrides?.has?.(i)) overrides?.set?.(i, true);
   }
 
   const icons = iconsEnabled();
@@ -966,7 +1003,7 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
       continue;
     }
     const index = run++;
-    const open = overrides?.get?.(index) === false;
+    const open = overrides?.has?.(index) ? overrides.get(index) === false : defaultOpen;
     const body = open ? trimBlankEdges(kid.render(Math.max(4, width - BOX_CELLS)) as string[]) : [];
     let rows: string[];
     if (body.length > 0) {
@@ -987,7 +1024,7 @@ function restyleThinking(component: any, lines: readonly string[] | undefined, w
     view.addChild(new MouseRegion({ render: () => rows, invalidate() {} }, (event) => {
       if (event.type !== "click" || event.button !== "left") return undefined;
       // The title and its entire box are one native click region.
-      overrides?.set?.(index, overrides?.get?.(index) === false);
+      overrides?.set?.(index, open);
       component.updateContent?.(component.lastMessage);
       component.invalidate?.();
       lastRenderer()?.requestRender?.();
@@ -1079,8 +1116,9 @@ function wrapBoundaryRender(
       // The same native view owns both rendering and mouse geometry.
       const turn = turnOptions.get().collapseTurns !== "off" ? turnFor(this.lastMessage) : undefined;
       const foldedTurn = !!turn && folded(turn);
-      const skipThinking = hideThinking || (foldedTurn && Array.isArray(this.contentContainer?.children));
-      return restyleThinking(this, skipThinking ? undefined : render.call(this, room, ...args.slice(1)), room, how === "rethink" || how === "plain", hideThinking || foldedTurn);
+      const hide = hideThinking || (foldedTurn && !thinkingOpen.get());
+      const skipThinking = hide && Array.isArray(this.contentContainer?.children);
+      return restyleThinking(this, skipThinking ? undefined : render.call(this, room, ...args.slice(1)), room, how === "rethink" || how === "plain", hide);
     };
     return presentTurn(this, width, draw);
   };
