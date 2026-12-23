@@ -5,7 +5,8 @@ import { Container, Spacer, Text } from "@earendil-works/pi-tui";
 import { visibleText } from "../src/draw/frame-draw.ts";
 import { tidyEnabled } from "../src/live.ts";
 import { getTheme } from "../src/theme-access.ts";
-import { extraCounts, foldExtrasOptions, installFoldExtras, promptPatterns, watchInput } from "../src/turns/turn-extras.ts";
+import { extraCounts, foldExtrasOptions, installFoldExtras, markActedAfter, promptPatterns, watchInput } from "../src/turns/turn-extras.ts";
+import { restoreBranchTurns } from "../src/turns/turn-lifecycle.ts";
 import { messageKey, TurnStore, turnFor, turnOptions, turnStore, TURN_ENTRY, type Turn } from "../src/turns/turn-state.ts";
 import { hasProcess, summaryLine } from "../src/turns/turn-view.ts";
 
@@ -312,5 +313,121 @@ test("on reload, the message that woke a run belongs to that run", () => {
   ]);
   assert.equal(extraCounts(turnFor(answer as any)!).messages, 0, "not the run before it");
   assert.equal(extraCounts(turnFor(second as any)!).messages, 1, "the run it woke");
+});
+
+test("on reload, drifted persist timestamps still attach waking and mid-run custom messages in place", () => {
+  const mode = setup({ messages: ["background-task-notification"] });
+  const idleAfterFirst = { ...card, timestamp: 1520, content: "[bg] idle" };
+  const wokePersisted = { ...card, timestamp: 1620, content: "[bg] woke" };
+  const step = { ...answer, timestamp: 1650, stopReason: "toolUse", content: [{ type: "text", text: "Checking" }, { type: "toolCall", id: "r1", name: "read", arguments: {} }] };
+  const midPersisted = { ...card, timestamp: 1900, content: "[bg] mid" };
+  const second = { ...answer, timestamp: 2000 };
+  const store = turnStore.get();
+  // Live keys record enqueue/creation times (1580, 1660) while JSONL entries carry later persist times (1620, 1900).
+  store.restore([
+    { type: "message", message: user },
+    { type: "message", message: answer },
+    { type: "custom", customType: TURN_ENTRY, data: { keys: [messageKey(user as any), messageKey(answer as any)], startedAt: 900, endedAt: 1500, outcome: "completed" } },
+    { type: "custom_message", customType: card.customType, content: idleAfterFirst.content, display: true, timestamp: new Date(1520).toISOString() },
+    { type: "custom_message", customType: card.customType, content: wokePersisted.content, display: true, timestamp: new Date(1620).toISOString() },
+    { type: "message", message: step },
+    { type: "custom_message", customType: card.customType, content: midPersisted.content, display: true, timestamp: new Date(1900).toISOString() },
+    { type: "message", message: second },
+    { type: "custom", customType: TURN_ENTRY, data: { keys: ["custom:1580::", messageKey(step as any), "custom:1660::", messageKey(second as any)], startedAt: 1585, endedAt: 2100, outcome: "completed" } },
+  ]);
+  const firstTurn = turnFor(answer as any)!;
+  const secondTurn = turnFor(second as any)!;
+  assert.equal(turnFor(idleAfterFirst as any), firstTurn, "idle card before second run started stays on first run");
+  assert.equal(turnFor(wokePersisted as any), secondTurn, "waking card joins the run it woke despite timestamp drift");
+  assert.equal(turnFor(midPersisted as any), secondTurn, "mid-run card joins the second run despite timestamp drift");
+  assert.equal(extraCounts(firstTurn).messages, 1);
+  assert.equal(extraCounts(secondTurn).messages, 2);
+  // Check order inside secondTurn: waking sits before firstAssistant (no rail), mid sits between step and reply (on rail).
+  const keys = [...secondTurn.messages.keys()];
+  assert.ok(keys.indexOf(messageKey(wokePersisted as any)!) < keys.indexOf(secondTurn.firstAssistant!), `waking before first step: ${keys}`);
+  assert.ok(keys.indexOf(messageKey(midPersisted as any)!) > keys.indexOf(secondTurn.firstAssistant!), `mid after first step: ${keys}`);
+  assert.ok(keys.indexOf(messageKey(midPersisted as any)!) < keys.indexOf(secondTurn.final!), `mid before final reply: ${keys}`);
+  // Replay UI addition: mid card gets the rail when opened, waking card draws plain above.
+  mode.addMessageToChat(wokePersisted, { messageId: "m-woke" });
+  mode.addMessageToChat(midPersisted, { messageId: "m-mid" });
+  secondTurn.open = true;
+  const text = rows(mode);
+  assert.match(text, /^MESSAGE background-task-notification\s*$/m, text);
+  assert.match(text, /^│MESSAGE background-task-notification\s*$/m, text);
+});
+
+test("resuming a branch marks its last turn as acted past, so startup notices do not fold into history", () => {
+  const mode = setup({ notices: true });
+  restoreBranchTurns({
+    sessionManager: {
+      getBranch: () => [
+        { type: "message", message: user },
+        { type: "message", message: answer },
+        { type: "custom", customType: TURN_ENTRY, data: { keys: [messageKey(user as any), messageKey(answer as any)], startedAt: 900, endedAt: 1500, outcome: "completed" } },
+      ],
+    } as any,
+  });
+  const historical = turnFor(answer as any)!;
+  mode.showExtensionNotify("Extension loaded", "info");
+  assert.match(rows(mode), /Extension loaded/, "startup notice keeps its row");
+  assert.equal(extraCounts(historical).notices, 0, "historical turn is not modified");
+});
+
+test("watchInput replaces its previous listener and shares actedAfter via liveSlot across reloads", () => {
+  let unsubscribed = 0;
+  let active: ((data: string) => undefined) | undefined;
+  const ui = {
+    onTerminalInput: (handler: (data: string) => undefined) => {
+      active = handler;
+      return () => { unsubscribed++; };
+    },
+  };
+  watchInput(ui);
+  watchInput(ui);
+  assert.equal(unsubscribed, 1, "re-subscribing cleans up the previous listener");
+  const mode = setup({ notices: true });
+  const turn = run(mode, () => {});
+  active!("\r");
+  mode.showExtensionNotify("after enter", "info");
+  assert.match(rows(mode), /after enter/);
+  assert.equal(extraCounts(turn).notices, 0);
+  markActedAfter(undefined);
+});
+
+test("a folded notice restores lastStatusMessage so an earlier lazy pi status row keeps its own text", () => {
+  const mode = setup({ notices: false });
+  mode.showStatus = function (this: any, message: string) {
+    this.lastStatusMessage = message;
+    const row: any = new Text("", 1, 0);
+    row.build = () => this.lastStatusMessage;
+    const render = row.render.bind(row);
+    row.render = (width: number) => { row.setText(row.build()); return render(width); };
+    this.chatContainer.addChild(new Spacer(1));
+    this.chatContainer.addChild(row);
+  };
+  mode.lastStatusMessage = "";
+  foldExtrasOptions.set({ ...foldExtrasOptions.get(), notices: true });
+  run(mode, () => {
+    mode.showStatus("Thinking level: high");
+    mode.showExtensionNotify("💾 Memory saved", "info");
+  });
+  const text = rows(mode);
+  assert.match(text, /Thinking level: high/, "pi status row retains its own text on lazy render");
+  assert.doesNotMatch(text, /Memory saved/, "folded notice stays hidden");
+});
+
+test("when tidy is disabled, notice and message hooks pass through without side effects", () => {
+  const mode = setup({ notices: true, messages: ["background-task-notification"] });
+  const turn = run(mode, () => {});
+  tidyEnabled.set(false);
+  mode.showStatus("Thinking level: high");
+  const prevStatusText = mode.lastStatusText;
+  mode.showExtensionNotify("pi-tidy disabled notice", "info");
+  // pi's native showStatus rewrites lastStatusText in place when tidy does not interfere.
+  assert.equal(mode.lastStatusText, prevStatusText);
+  assert.equal(extraCounts(turn).notices, 0);
+  const idle = { ...card, timestamp: 1650 };
+  mode.addMessageToChat(idle);
+  assert.equal(turnFor(idle as any), undefined, "disabled tidy does not attach idle messages");
 });
 

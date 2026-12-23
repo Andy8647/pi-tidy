@@ -347,21 +347,50 @@ export class TurnStore {
     this.last = undefined;
     this.pendingLlmAt = undefined;
     let legacy: Turn | undefined;
-    // A custom message is a `custom_message` entry, not a `message` one. A saved run that
-    // names it takes it, as the live run did; any other joins the run of the message before
-    // it once every run is rebuilt (see the end).
-    const customs = new Map<string, { message: TurnMessage; after?: string }>();
+    // A custom message is a `custom_message` entry, not a `message` one. pi stamps
+    // `appMessage.timestamp` when creating/queuing the message (which `saved.keys`
+    // records), while `appendCustomMessageEntry` writes a fresh `entry.timestamp`
+    // later on `message_end`, so key equality almost never matches on reload. Place
+    // custom messages by their chronological position relative to `TURN_ENTRY`
+    // boundaries and `saved.startedAt`, preserving their order inside each turn.
+    type RestoredCustom = {
+      key: string;
+      message: TurnMessage;
+      after?: string;
+      afterTurnBoundary: boolean;
+      placed?: boolean;
+    };
+    const allCustoms: RestoredCustom[] = [];
+    const customsByKey = new Map<string, RestoredCustom>();
+    let pendingCustoms: RestoredCustom[] = [];
     let previous: string | undefined;
+    let sinceBoundary = true;
+    const placeCustom = (turn: Turn, record: RestoredCustom) => {
+      record.placed = true;
+      const existing = turn.messages.get(record.key);
+      if (existing && (existing as any).display !== false && (record.message as any).display === false) return;
+      add(turn, record.key, record.message);
+      this.byMessage.set(record.key, turn);
+    };
     for (const entry of entries) {
       if (entry.type === "custom_message") {
         const message = { role: "custom", customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
         const key = messageKey(message);
-        if (key) customs.set(key, { message, after: previous });
+        if (key) {
+          const record: RestoredCustom = { key, message, after: previous, afterTurnBoundary: sinceBoundary };
+          allCustoms.push(record);
+          pendingCustoms.push(record);
+          const current = customsByKey.get(key);
+          if (!current || ((current.message as any).display === false && (message as any).display !== false)) {
+            customsByKey.set(key, record);
+          }
+        }
       } else if (entry.type === "message") {
         const message = entry.message as TurnMessage;
         const key = messageKey(message);
         if (!key) continue;
         previous = key;
+        sinceBoundary = false;
         this.noteNested(message);
         if (!legacy || message.role === "user") legacy = newTurn();
         legacy.outcome = "unknown";
@@ -374,14 +403,43 @@ export class TurnStore {
         if (!Array.isArray(saved?.keys) || !saved.keys.every((key) => typeof key === "string") ||
           !Number.isFinite(saved.startedAt) || !Number.isFinite(saved.endedAt) || saved.endedAt < saved.startedAt ||
           !["completed", "interrupted", "error", "incomplete", "unknown"].includes(saved.outcome)) continue;
+        const savedKeySet = new Set(saved.keys);
+        let leadingCustomKeys = 0;
+        while (leadingCustomKeys < saved.keys.length && saved.keys[leadingCustomKeys]!.startsWith("custom:")) leadingCustomKeys++;
+        const boundaryCustoms = pendingCustoms.filter((record) => record.afterTurnBoundary);
+        const midCustoms = pendingCustoms.filter((record) => !record.afterTurnBoundary);
+        const waking = new Set<RestoredCustom>();
+        for (const record of boundaryCustoms) {
+          if (savedKeySet.has(record.key) || (leadingCustomKeys > 0 && typeof record.message.timestamp === "number" && record.message.timestamp >= saved.startedAt)) {
+            waking.add(record);
+          }
+        }
+        // Fallback for a 1ms clock skew when the saved turn explicitly starts on custom messages.
+        for (let i = boundaryCustoms.length - 1; i >= 0 && waking.size < leadingCustomKeys; i--) {
+          waking.add(boundaryCustoms[i]!);
+        }
+        const leading = boundaryCustoms.filter((record) => waking.has(record));
+        const byAfter = new Map<string, RestoredCustom[]>();
+        for (const record of midCustoms) {
+          if (!record.after) continue;
+          const bucket = byAfter.get(record.after);
+          if (bucket) bucket.push(record);
+          else byAfter.set(record.after, [record]);
+        }
         // An entry an older version wrote covers the whole run, steering and
         // follow-ups included. The messages are all here, so rebuild the runs a
         // live session makes now: a user message after the first answer opens
         // one, at the moment it was typed. Only one run's tool time was saved,
         // and it cannot be handed to the runs that time was split between.
         const segments: Turn[] = [newTurn(saved.startedAt)];
+        for (const record of leading) placeCustom(segments[0]!, record);
         for (const key of saved.keys) {
-          const message = this.byMessage.get(key)?.messages.get(key) ?? customs.get(key)?.message;
+          const customExact = customsByKey.get(key);
+          if (customExact) {
+            if (!customExact.placed) placeCustom(segments[segments.length - 1]!, customExact);
+            continue;
+          }
+          const message = this.byMessage.get(key)?.messages.get(key);
           if (!message) continue;
           const last = segments[segments.length - 1]!;
           if (message.role === "user" && last.firstAssistant !== undefined) {
@@ -391,6 +449,13 @@ export class TurnStore {
           const turn = segments[segments.length - 1]!;
           add(turn, key, message);
           this.byMessage.set(key, turn);
+          const followers = byAfter.get(key);
+          if (followers) {
+            for (const record of followers) if (!record.placed) placeCustom(turn, record);
+          }
+        }
+        for (const record of midCustoms) {
+          if (!record.placed) placeCustom(segments[segments.length - 1]!, record);
         }
         for (const turn of segments) turn.outcome = "unknown";
         Object.assign(segments[segments.length - 1]!, { endedAt: saved.endedAt, outcome: saved.outcome, endedOnCalls: saved.endedOnCalls === true,
@@ -400,15 +465,16 @@ export class TurnStore {
           finishText(turn);
           for (const id of turn.tools.keys()) this.byTool.set(id, turn);
         }
+        pendingCustoms = [];
+        sinceBoundary = true;
         legacy = undefined;
       }
     }
-    for (const [key, { message, after }] of customs) {
-      if (this.byMessage.has(key)) continue;
-      const turn = after ? this.byMessage.get(after) : undefined;
+    for (const record of allCustoms) {
+      if (record.placed) continue;
+      const turn = record.after ? this.byMessage.get(record.after) : undefined;
       if (!turn) continue;
-      add(turn, key, message);
-      this.byMessage.set(key, turn);
+      placeCustom(turn, record);
     }
     if (previous) this.last = this.byMessage.get(previous);
   }

@@ -335,6 +335,11 @@ function applyBaseConfig(config: TidyConfig): void {
   tidyEnabled.set(config.enabled);
   chromeStyle.set(config.style);
   cleanCopy.set(config.cleanCopy);
+  foldExtrasOptions.set({
+    notices: config.enabled && config.foldNotices,
+    messages: config.enabled ? config.foldMessages : [],
+    prompts: config.enabled ? promptPatterns(config.foldPrompts) : [],
+  });
 }
 
 function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
@@ -389,11 +394,6 @@ function applyPatchConfig(config: TidyConfig, pi: ExtensionAPI): void {
     // retry attempt.
     patchErrorLines({ enabled: config.dedupeErrors });
     // Notices, extension messages and extension prompts that fold into their run.
-    foldExtrasOptions.set({
-      notices: config.enabled && config.foldNotices,
-      messages: config.enabled ? config.foldMessages : [],
-      prompts: config.enabled ? promptPatterns(config.foldPrompts) : [],
-    });
     installFoldExtras();
   } catch (error) {
     console.debug("[pi-tidy] message box frame patch failed:", error);

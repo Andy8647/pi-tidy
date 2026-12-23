@@ -68,24 +68,41 @@ export function extraKind(message: TurnMessage | undefined, options = foldExtras
   return undefined;
 }
 
-const notices = new WeakMap<Turn, number>();
-
 /**
- * The run that had settled when you last pressed Enter. A notice that comes after a run
- * ends belongs to it (a memory save, a review), but not once you have done something
- * else: a slash command's own feedback must not vanish into the run before it.
+ * Runtime state shared across `/reload` module instances. Mutated in place so
+ * Enter keypresses and notice counts do not bump `optionsRevision`.
  */
-let actedAfter: Turn | undefined;
+const extrasState = liveSlot<{
+  notices: WeakMap<Turn, number>;
+  /**
+   * The run that had settled when you last pressed Enter (or when the branch was
+   * restored). A notice that comes after a run ends belongs to it (a memory save,
+   * a review), but not once you have done something else or resumed a session.
+   */
+  actedAfter?: Turn;
+  unwatch?: () => void;
+}>("fold-extras-state", { notices: new WeakMap<Turn, number>() });
 
 /** Enter in any of its encodings: plain, and the kitty keyboard protocol's. */
 const ENTER = /\r|\n|\x1b\[13(?:;\d+)?u/;
 
+/** Mark a settled turn as already acted past so startup/resume/tree notices do not fold into it. */
+export function markActedAfter(turn: Turn | undefined = turnStore.get().last): void {
+  extrasState.get().actedAfter = turn;
+}
+
 /** Watch for Enter, so an idle notice stops joining the run before it. */
 export function watchInput(ui: { onTerminalInput?(handler: (data: string) => undefined): () => void } | undefined): void {
-  ui?.onTerminalInput?.((data) => {
-    if (ENTER.test(data)) actedAfter = turnStore.get().last;
-    return undefined;
-  });
+  const state = extrasState.get();
+  state.unwatch?.();
+  state.unwatch = undefined;
+  state.actedAfter = turnStore.get().last;
+  if (typeof ui?.onTerminalInput === "function") {
+    state.unwatch = ui.onTerminalInput((data) => {
+      if (ENTER.test(data)) state.actedAfter = turnStore.get().last;
+      return undefined;
+    });
+  }
 }
 
 /** How many of each the run holds; a folded summary line shows the ones it has. */
@@ -98,7 +115,7 @@ export function extraCounts(turn: Turn): { notices: number; messages: number; pr
     else if (kind === "prompt") prompts++;
   }
   // counted only while notices fold: turned off, they draw again
-  return { notices: foldExtrasOptions.get().notices ? notices.get(turn) ?? 0 : 0, messages, prompts };
+  return { notices: foldExtrasOptions.get().notices ? extrasState.get().notices.get(turn) ?? 0 : 0, messages, prompts };
 }
 
 /** Whether anything folded into the run: it then needs the summary line that counts it. */
@@ -195,12 +212,14 @@ export function installFoldExtras(): void {
       const chat = this?.chatContainer;
       const before = Array.isArray(chat?.children) ? chat.children.length : -1;
       const result = addMessage.call(this, message, options);
+      if (!tidyEnabled.get()) return result;
       // pi shows a message an extension sends while idle without a run, so it reaches no turn
-      // on its own: it belongs to the run going on, or to the one that just ended.
+      // on its own: it belongs to the run going on, or to the one that just ended. Skip
+      // session-replay messages (`options.messageId`), which `TurnStore.restore` already placed.
       const kind = extraKind(message);
       const store = turnStore.get();
       const owner = store.current ?? store.last;
-      if (kind === "message" && !turnFor(message) && owner) store.attach(owner, message);
+      if (kind === "message" && !turnFor(message) && !options?.messageId && owner) store.attach(owner, message);
       // The blank pi puts in front goes with the message, or a folded run keeps a hole.
       if (before >= 0 && kind) {
         const arrived = kind === "message" ? (turn: Turn) => indexIn(turn, messageKey(message)) : undefined;
@@ -217,21 +236,30 @@ export function installFoldExtras(): void {
       const chat = this?.chatContainer;
       const options = foldExtrasOptions.get();
       const store = turnStore.get();
-      const turn = store.current ?? (store.last !== actedAfter ? store.last : undefined);
-      if (!options.notices || type === "error" || type === "warning" || !turn || !Array.isArray(chat?.children)) {
+      const state = extrasState.get();
+      const turn = store.current ?? (store.last !== state.actedAfter ? store.last : undefined);
+      if (!tidyEnabled.get() || !options.notices || type === "error" || type === "warning" || !turn || !Array.isArray(chat?.children)) {
         return notify.call(this, message, type);
       }
-      // pi rewrites its last status row in place when the chat ends with it. Forgetting that row
-      // before and after gives this notice a row of its own: it does not take over pi's own status
-      // row, and pi's next status does not land in this notice's gated row.
+      // pi rewrites its last status row in place when the chat ends with it, and builds
+      // status rows lazily from `lastStatusMessage`. Forgetting the row before and after
+      // gives this notice a row of its own, and restoring `lastStatusMessage` keeps an
+      // earlier pi status row from picking up this notice's text on render or theme switch.
       forgetStatusRow(this);
       const before = chat.children.length;
-      const result = notify.call(this, message, type);
-      forgetStatusRow(this);
-      for (let i = before; i < chat.children.length; i++) ownText(chat.children[i], this, message);
+      const hadLastMessage = "lastStatusMessage" in this;
+      const previousMessage = hadLastMessage ? this.lastStatusMessage : undefined;
+      let result: unknown;
+      try {
+        result = notify.call(this, message, type);
+        for (let i = before; i < chat.children.length; i++) ownText(chat.children[i], this, message);
+      } finally {
+        forgetStatusRow(this);
+        if (hadLastMessage) this.lastStatusMessage = previousMessage;
+      }
       const arrived = turn.messages.size;
       for (let i = before; i < chat.children.length; i++) gate(chat.children[i], () => turn, () => arrived, () => foldExtrasOptions.get().notices);
-      notices.set(turn, (notices.get(turn) ?? 0) + 1);
+      state.notices.set(turn, (state.notices.get(turn) ?? 0) + 1);
       turn.version = (turn.version ?? 0) + 1;
       return result;
     };
