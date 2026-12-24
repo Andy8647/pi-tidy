@@ -18,12 +18,14 @@ const THEME_KEY = Symbol.for("@earendil-works/pi-coding-agent:theme");
 };
 
 const { patchContainerBoxes, patchMessageBoxes } = await import("../src/frame.ts");
+const { chromeStyle, tidyEnabled } = await import("../src/live.ts");
 const { USER_MESSAGE_TIME } = await import("../src/messages/user-message.ts");
 const { chipLabels } = await import("../src/turns/code-blocks.ts");
 const {
   BranchSummaryMessageComponent,
   CompactionSummaryMessageComponent,
   CustomMessageComponent,
+  InteractiveMode,
   UserMessageComponent,
 } = await import("@earendil-works/pi-coding-agent");
 const { Box, Container, Text, visibleWidth } = await import("@earendil-works/pi-tui");
@@ -421,6 +423,155 @@ test("a notice and an extension's padded rows fit their frame: no ellipsis, ever
         assert.ok(plainRow(rows[0]!).endsWith("╮"), `${what}, icons ${icons}: the top border reaches the right edge`);
       }
     }
+  }
+});
+
+// ── Display-only session entries (CustomEntryComponent) ────────────────────
+
+/** Invoke pi's real `addCustomEntryToChat` so tests construct the real unexported `CustomEntryComponent`. */
+function addRealCustomEntry(
+  customType: string,
+  renderer: (entry: any, options: { expanded: boolean }, theme: any) => any,
+  opts: { data?: unknown; expanded?: boolean; streaming?: boolean } = {},
+) {
+  const chatContainer = new Container();
+  const streamingComponent = opts.streaming ? new Text("streaming…", 0, 0) : undefined;
+  if (streamingComponent) chatContainer.addChild(streamingComponent);
+  const mode: any = {
+    chatContainer,
+    streamingComponent,
+    outputPad: 1,
+    toolOutputExpanded: opts.expanded ?? false,
+    session: {
+      extensionRunner: {
+        getEntryRenderer: (type: string) => (type === customType ? renderer : undefined),
+      },
+    },
+  };
+  const entry = { type: "custom", customType, data: opts.data ?? {}, id: "e1", parentId: null, timestamp: "2026-12-24T00:00:00Z" };
+  (InteractiveMode.prototype as any).addCustomEntryToChat.call(mode, entry);
+  const component = chatContainer.children.find((child) => child !== streamingComponent);
+  return { chatContainer, component: component as any, streamingComponent };
+}
+
+test("display-only session entries (registerEntryRenderer) get framed in frame and rail styles without background fills", () => {
+  const prevStyle = chromeStyle.get();
+  try {
+    patchContainerBoxes(COLORS, { icons: true, includeUser: true, enabled: true });
+    // Real pi-tui Box + Text with customMessageBg fill, matching third-party entry renderers.
+    const renderer = (_entry: any, { expanded }: { expanded: boolean }, theme: any) => {
+      const box = new Box(1, 1, (text: string) => theme.bg("customMessageBg", text));
+      box.addChild(new Text(`entry summary (${expanded ? "open" : "Ctrl+O to expand"})`));
+      if (expanded) box.addChild(new Text("  detail row 1"));
+      return box;
+    };
+
+    const { component } = addRealCustomEntry("ext-index", renderer);
+    assert.ok(component, "CustomEntryComponent was added to chatContainer");
+
+    // "frame" style: rounded corners, side borders, custom glyph in top border, no bg fill.
+    chromeStyle.set("frame");
+    const framed = withAnsiTheme(() => component.render(60) as string[]);
+    assert.equal(framed.length, 3, "top border, one body row, bottom border");
+    assert.match(plainRow(framed[0]!), /^╭─ \u{f12e} ─+╮$/u, "frame top border carries custom glyph");
+    assert.match(plainRow(framed[2]!), /^╰─+╯$/, "frame bottom border");
+    assert.ok(plainRow(framed[1]!).includes("entry summary (Ctrl+O to expand)"), "collapsed body kept");
+    assert.ok(!framed.some((line) => BG_FILL_RE.test(line)), "customMessageBg fill is stripped");
+    for (const row of framed) assert.equal(visibleWidth(row), 60, "every frame row matches width");
+
+    // "rail" style: open horizontal rules, no side verticals, no bg fill.
+    chromeStyle.set("rail");
+    const railed = withAnsiTheme(() => component.render(60) as string[]);
+    assert.equal(railed.length, 3, "top rule, one body row, bottom rule");
+    assert.match(plainRow(railed[0]!), /^── \u{f12e} ─+$/u, "rail top rule carries custom glyph");
+    assert.match(plainRow(railed[2]!), /^─+$/, "rail bottom rule");
+    assert.ok(!plainRow(railed[1]!).startsWith("│"), "rail body has no vertical side border");
+    assert.ok(!railed.some((line) => BG_FILL_RE.test(line)), "customMessageBg fill is stripped in rail style");
+    for (const row of railed) assert.equal(visibleWidth(row), 60, "every rail row matches width");
+
+    // Ctrl+O expansion (setExpanded) rebuilds the entry and re-frames the expanded content.
+    component.setExpanded(true);
+    const expanded = withAnsiTheme(() => component.render(60) as string[]);
+    assert.ok(expanded.length > railed.length, "expanded entry has more rows");
+    assert.ok(expanded.some((line) => plainRow(line).includes("detail row 1")), "expanded detail row rendered");
+    assert.ok(!expanded.some((line) => BG_FILL_RE.test(line)), "expanded entry has no background fill");
+
+    component.setExpanded(false);
+    const collapsedAgain = withAnsiTheme(() => component.render(60) as string[]);
+    assert.equal(collapsedAgain.length, 3, "collapses back to one body row");
+    assert.ok(!collapsedAgain.some((line) => plainRow(line).includes("detail row 1")), "detail row hidden again");
+  } finally {
+    chromeStyle.set(prevStyle);
+  }
+});
+
+test("custom entry added mid-stream, subagent glyph, click coordinate mapping, and live frameMessages toggle", () => {
+  const prevStyle = chromeStyle.get();
+  const prevEnabled = tidyEnabled.get();
+  try {
+    chromeStyle.set("frame");
+    patchContainerBoxes(COLORS, { icons: true, includeUser: true, enabled: true });
+
+    // Inserted before an active streamingComponent in chatContainer.children.
+    const clicks: any[] = [];
+    const interactiveRenderer = (_entry: any, { expanded }: { expanded: boolean }, theme: any) => {
+      if (expanded) return undefined;
+      return {
+        render: (w: number) => [theme.bg("customMessageBg", "clickable entry".padEnd(w))],
+        handleMouse: (event: any) => {
+          clicks.push(event);
+          return { handled: true };
+        },
+        invalidate() {},
+      };
+    };
+    const { chatContainer, component, streamingComponent } = addRealCustomEntry("subagent-entry", interactiveRenderer, {
+      streaming: true,
+    });
+    assert.equal(chatContainer.children[0], component, "entry spliced before streamingComponent");
+    assert.equal(chatContainer.children[1], streamingComponent, "streamingComponent kept after entry");
+
+    const framed = withAnsiTheme(() => component.render(50) as string[]);
+    assert.ok(plainRow(framed[0]!).includes("\u{f0c0}"), "subagent-* entry gets subagent glyph");
+    assert.ok(!framed.some((line) => BG_FILL_RE.test(line)), "fill stripped");
+
+    // Click inside body maps back through border; click on top/bottom border is ignored.
+    component.handleMouse({ type: "click", button: 0, x: 5, y: 0, width: 50, height: 3 });
+    component.handleMouse({ type: "click", button: 0, x: 5, y: 2, width: 50, height: 3 });
+    assert.equal(clicks.length, 0, "clicks on frame borders do not leak to child");
+    component.handleMouse({ type: "click", button: 0, x: 5, y: 1, width: 50, height: 3 });
+    assert.equal(clicks.length, 1, "click on body reaches extension component");
+    assert.equal(clicks[0].x, 3, "x mapped past border + inset");
+    assert.equal(clicks[0].y, 0, "y mapped past top border");
+
+    // Live frameMessages: false pass-through restores pi's native output (including Spacer + bg fill).
+    patchContainerBoxes(COLORS, { icons: true, includeUser: true, enabled: false });
+    const unframed = withAnsiTheme(() => component.render(50) as string[]);
+    assert.equal(unframed[0], "", "native CustomEntryComponent leading Spacer(1) restored");
+    assert.ok(unframed.some((line) => BG_FILL_RE.test(line)), "native background fill restored");
+
+    // Re-enabling frameMessages takes effect live without restart.
+    patchContainerBoxes(COLORS, { icons: true, includeUser: true, enabled: true });
+    const reframed = withAnsiTheme(() => component.render(50) as string[]);
+    assert.match(plainRow(reframed[0]!), /^╭─ /, "framed again immediately");
+    assert.ok(!reframed.some((line) => BG_FILL_RE.test(line)), "background fill stripped again");
+
+    // Live tidyEnabled: false also passes through.
+    tidyEnabled.set(false);
+    const disabled = withAnsiTheme(() => component.render(50) as string[]);
+    assert.ok(disabled.some((line) => BG_FILL_RE.test(line)), "tidy disabled passes through");
+    tidyEnabled.set(true);
+
+    // Renderer returning undefined on rebuild clears content and stale mouse geometry.
+    component.setExpanded(true);
+    assert.deepEqual(withAnsiTheme(() => component.render(50)), [], "empty rebuild renders no rows");
+    clicks.length = 0;
+    component.handleMouse({ type: "click", button: 0, x: 5, y: 1, width: 50, height: 1 });
+    assert.equal(clicks.length, 0, "stale mouse geometry cleared");
+  } finally {
+    tidyEnabled.set(prevEnabled);
+    chromeStyle.set(prevStyle);
+    patchContainerBoxes(COLORS, { icons: true, includeUser: true, enabled: true });
   }
 });
 

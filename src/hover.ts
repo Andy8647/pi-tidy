@@ -113,8 +113,8 @@ export function hoverBand(line: string, width: number, theme: ThemeLike): string
 const HOVER_HOOK = Symbol.for("pi-toolbox:hover-hook");
 
 /**
- * OSC 22, the pointer shape, in CSS's cursor names (Ghostty, kitty, foot,
- * WezTerm). A lit row is a click target, so it gets the hand. `default` is the
+ * OSC 22, the pointer shape, in CSS's cursor names (Ghostty, kitty, foot). A
+ * lit row is a click target, so it gets the hand. `default` is the
  * arrow a terminal shows while mouse tracking is on — the shape pi runs under —
  * so it is what the pointer goes back to. Terminals without OSC 22 ignore both.
  */

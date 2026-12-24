@@ -4,6 +4,18 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.1] - 2026-12-24
+
+### Fixed
+
+- Display-only session entries registered with `pi.registerEntryRenderer` (for example `pi-memory-folders`'s startup
+  summary and `/memory` preview) were left completely unstyled with pi's filled `customMessageBg` box on both macOS and
+  Windows. pi does not export `CustomEntryComponent`, so tidy now discovers its prototype via
+  `InteractiveMode.addCustomEntryToChat` and frames it under `frameMessages` just like custom extension messages:
+  stripping background fills, following `tidy.style` (`rail` and `frame`), keeping `ctrl+o` expansion and click
+  coordinate mapping, and passing through live when `frameMessages` or `enabled` is turned off.
+- Removed WezTerm from the list of terminals supporting OSC 22 pointer shapes in README and `src/hover.ts`.
+
 ## [0.15.0] - 2026-12-24
 
 ### Added
