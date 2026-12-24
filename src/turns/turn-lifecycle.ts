@@ -1,10 +1,12 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { markActedAfter } from "./turn-extras.ts";
 import { folded, TurnStore, TURN_ENTRY, turnOptions, turnStore, type TurnMessage } from "./turn-state.ts";
 
 export function restoreBranchTurns(ctx: Pick<ExtensionContext, "sessionManager">): void {
   const store = new TurnStore();
   store.restore(ctx.sessionManager.getBranch());
   turnStore.set(store);
+  markActedAfter(store.last);
 }
 
 export function toggleTurn(target: string | undefined, ctx: Pick<ExtensionContext, "ui">): void {

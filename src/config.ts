@@ -84,6 +84,11 @@ export interface TidyConfig {
    * header or `ctrl+o`'s collapse-all stays folded.
    */
   groupOpen: boolean;
+  /**
+   * Start thinking blocks open instead of folded to a single `thinking` row.
+   * Clicking an opened thinking block still folds it back.
+   */
+  thinkingOpen: boolean;
   /** Rows a group's call may take: 2 lets one that does not fit go on to a second. */
   toolRowLines: 1 | 2;
   /**
@@ -102,6 +107,12 @@ export interface TidyConfig {
    * drew them.
    */
   dedupeErrors: boolean;
+  /** Fold an extension's info notice (`ctx.ui.notify`) into the run it arrived in. Warnings and errors keep their rows. */
+  foldNotices: boolean;
+  /** `customType`s of extension messages that fold into their run. */
+  foldMessages: string[];
+  /** Patterns (JavaScript regex source): a user message that matches one folds into its run. */
+  foldPrompts: string[];
   /** Take tidy's frames and rails out of what pi's fullscreen selection copies. */
   cleanCopy: boolean;
   /**
@@ -201,11 +212,15 @@ const DEFAULTS: TidyConfig = {
   writeLines: PI_WRITE_PREVIEW_LINES,
   groupTools: true,
   groupOpen: false,
+  thinkingOpen: false,
   toolRowLines: 1,
   alwaysShowTools: ["edit", "write"],
   backgroundJobs: true,
   hideJobNotifications: true,
   dedupeErrors: true,
+  foldNotices: false,
+  foldMessages: [],
+  foldPrompts: [],
   cleanCopy: true,
   splitDiff: true,
   splitDiffMinWidth: 72,
@@ -266,10 +281,17 @@ export function isPlainObject(value: unknown): value is Record<string, unknown> 
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+/** A list of strings from settings, or a copy of the default when it is not one. */
+function strings(value: unknown, fallback: readonly string[]): string[] {
+  return Array.isArray(value) ? value.filter((item: unknown): item is string => typeof item === "string") : [...fallback];
+}
+
 function cloneDefaults(): TidyConfig {
   return {
     ...DEFAULTS,
     alwaysShowTools: [...DEFAULTS.alwaysShowTools],
+    foldMessages: [...DEFAULTS.foldMessages],
+    foldPrompts: [...DEFAULTS.foldPrompts],
     messageBorderColors: { ...DEFAULTS.messageBorderColors },
     toolColors: { ...DEFAULTS.toolColors },
   };
@@ -323,6 +345,7 @@ export function parseConfig(toolbox: any): TidyConfig {
     writeLines: typeof toolbox?.writeLines === "number" ? toolbox.writeLines : DEFAULTS.writeLines,
     groupTools: typeof toolbox?.groupTools === "boolean" ? toolbox.groupTools : DEFAULTS.groupTools,
     groupOpen: typeof toolbox?.groupOpen === "boolean" ? toolbox.groupOpen : DEFAULTS.groupOpen,
+    thinkingOpen: typeof toolbox?.thinkingOpen === "boolean" ? toolbox.thinkingOpen : DEFAULTS.thinkingOpen,
     toolRowLines: toolbox?.toolRowLines === 2 ? 2 : DEFAULTS.toolRowLines,
     alwaysShowTools: Array.isArray(toolbox?.alwaysShowTools)
       ? toolbox.alwaysShowTools.filter((name: unknown): name is string => typeof name === "string")
@@ -331,6 +354,9 @@ export function parseConfig(toolbox: any): TidyConfig {
     hideJobNotifications:
       typeof toolbox?.hideJobNotifications === "boolean" ? toolbox.hideJobNotifications : DEFAULTS.hideJobNotifications,
     dedupeErrors: typeof toolbox?.dedupeErrors === "boolean" ? toolbox.dedupeErrors : DEFAULTS.dedupeErrors,
+    foldNotices: typeof toolbox?.foldNotices === "boolean" ? toolbox.foldNotices : DEFAULTS.foldNotices,
+    foldMessages: strings(toolbox?.foldMessages, DEFAULTS.foldMessages),
+    foldPrompts: strings(toolbox?.foldPrompts, DEFAULTS.foldPrompts),
     cleanCopy: typeof toolbox?.cleanCopy === "boolean" ? toolbox.cleanCopy : DEFAULTS.cleanCopy,
     splitDiff: typeof toolbox?.splitDiff === "boolean" ? toolbox.splitDiff : DEFAULTS.splitDiff,
     splitDiffMinWidth:

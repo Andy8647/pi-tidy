@@ -12,6 +12,7 @@ import { paint } from "../src/draw/paint.ts";
 import { folded, messageKey, TurnStore, TURN_ENTRY, turnOptions, turnStore, type CollapseTurns } from "../src/turns/turn-state.ts";
 import { joinBoxCorners, replyLabel, summaryLine, railRows } from "../src/turns/turn-view.ts";
 import { getTheme } from "../src/theme-access.ts";
+import { foldExtrasOptions, promptPatterns } from "../src/turns/turn-extras.ts";
 import { noteRenderedResult, noteReport, resetWork } from "../src/tools/launched-work.ts";
 
 initTheme("dark");
@@ -715,6 +716,21 @@ test("rhythm: foldedReplyGap puts one blank row between a folded summary and its
   }
 });
 
+test("rhythm: a run whose prompt is a folded extension prompt stands two rows clear, like one nothing of yours started", () => {
+  const { chat } = fixture();
+  foldExtrasOptions.set({ notices: false, messages: [], prompts: promptPatterns(["^Fix this"]) });
+  try {
+    // The prompt's own row is gone while folded (turn-extras.ts hides it with its blank).
+    chat.removeChild(chat.children[0]!);
+    const rows = frame(chat);
+    const summary = rows.findIndex((line) => line.includes("took"));
+    assert.equal(summary, 2, rows.join("\n"));
+    assert.deepEqual(rows.slice(0, 2), ["", ""]);
+  } finally {
+    foldExtrasOptions.set({ notices: false, messages: [], prompts: [] });
+  }
+});
+
 test("rhythm: a run nothing of yours started stands two rows clear of the one before", () => {
   const { chat } = fixture("afterRun", true, false, true, false);
   const rows = frame(chat);
@@ -811,5 +827,37 @@ test("the reply's name is the one accent, and its edges are the chrome grey", ()
   const accent = sgr(theme.fg("accent", "x"))!;
   const painted = summary.split(accent).slice(1).map((part) => visibleText(part.split("\x1b[")[0]!));
   assert.ok(painted.every((text) => /^[\uE000-\uF8FF\u{F0000}-\u{FFFFF}]+$/u.test(text)), JSON.stringify(painted));
+});
+
+test("opened, a step after the reply and its calls draw below the reply, off the run's line", () => {
+  resetGroups();
+  patchToolBoxFrames({ groupTools: true, groupOpen: true, icons: false, splitDiff: true });
+  turnOptions.set({ ...turnOptions.get(), collapseTurns: "afterRun", frameFinalReply: true, icons: false, replyStyle: "frame" });
+  const store = new TurnStore(); turnStore.set(store);
+  const answer: any = { ...final, timestamp: 1200 };
+  const later: any = { ...first, timestamp: 1400, content: [{ type: "toolCall", id: "t", name: "read", arguments: { path: `${cwd}/src/b.ts` } }] };
+  store.begin(1000); store.note(user); store.note(first); store.note(answer); store.note(later);
+  store.note({ role: "toolResult", toolCallId: "t", toolName: "read", timestamp: 1450, isError: false } as any);
+  store.settle(false, 1800);
+  const chat = new Container();
+  chat.addChild(new UserMessageComponent("Fix this"));
+  const tool = (id: string, args: any) => {
+    const component = new ToolExecutionComponent("read", id, args, {}, createReadToolDefinition(cwd) as any, ui, cwd);
+    component.setExpanded(false); component.setArgsComplete(); component.markExecutionStarted();
+    component.updateResult({ content: [{ type: "text", text: "ok" }], isError: false, durationMs: 10 });
+    return component;
+  };
+  chat.addChild(new AssistantMessageComponent(first, true)); chat.addChild(tool("a", first.content[2].arguments));
+  chat.addChild(new AssistantMessageComponent(answer, true));
+  chat.addChild(new AssistantMessageComponent(later, true)); chat.addChild(tool("t", later.content[0].arguments));
+  const turn = store.byMessage.get(messageKey(answer)!)!;
+  assert.equal(turn.final, messageKey(answer));
+  turn.open = true;
+  const rows = frame(chat);
+  const bottom = rows.findIndex((line) => line.startsWith("╰"));
+  assert.ok(bottom > 0, rows.join("\n"));
+  const below = rows.slice(bottom + 1).filter((line) => line.trim());
+  assert.ok(below.length > 0, `the later call still draws:\n${rows.join("\n")}`);
+  assert.ok(below.every((line) => !line.startsWith("│")), `nothing below the reply hangs on the line:\n${rows.join("\n")}`);
 });
 

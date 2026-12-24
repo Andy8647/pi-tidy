@@ -4,6 +4,36 @@ What changed in each released version of pi-tidy (published as
 `@andy8647/pi-toolbox` up to 0.4.1). Versions follow
 [semantic versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.15.0] - 2026-12-24
+
+### Added
+
+**What other extensions add to a run can fold into it** (#116, thanks @oryband). Three new settings, all off by
+default: `foldNotices` folds an extension's info notice (`💾 Memory auto-reviewed and updated`), `foldMessages` folds
+extension messages of the `customType`s you list (a job's `[bg completed]` card), and `foldPrompts` folds a message an
+extension sends in your name whose text matches a pattern you list (a goal's "Continue the active /goal", a scheduled
+task firing). Folded, the run draws none of them and its summary counts them (`· 1 prompt · 1 message · 1 notice`);
+open, each draws where it arrived. One that came between the run's first step and its reply hangs on the run's line
+with its calls; one that woke the run draws above the summary, and one that came after the reply draws below the reply.
+Warnings, errors and pi's own status rows keep their rows, a message pi does not draw is not counted, and a message
+that names the call it reports on stays under that call. The model still reads every message. Turning `foldNotices` off
+in `/tidy settings` draws its notices again at once. Leave the three settings out to keep today's screen.
+
+**`thinkingOpen` setting** (default `false`, #124, thanks @seanfreiburg). Setting `thinkingOpen: true` starts thinking
+blocks open instead of folded to a single `thinking` row, across standalone messages, open tool groups, and settled
+final replies. Folded turns and folded groups still hide process thinking until opened, clicking an opened thinking
+block still folds it back, and `thinkingOpen: false` keeps the existing folded behaviour.
+
+### Fixed
+
+- A folded run showed no reply when an extension kept the run going after the answer (a job's completion message, a
+  goal's continuation) and the next step only called a tool, such as `bg_logs` or a task-list update (#122, thanks
+  @oryband). The reply is now the run's last words: a step with no text after them does not hide them.
+- Words written beside calls that end the run (a tool that returns `terminate: true`, such as pi-goal's `goal_wait`) are
+  now the run's reply (#122, thanks @oryband). Before, a folded run that ended this way hid them. Words beside calls are
+  still a step when you sent a message while the run was going, and in a session saved before this version. Opened, the
+  steps and calls after the reply draw below it, off the run's line.
+
 ## [0.14.2] - 2026-12-15
 
 ### Added

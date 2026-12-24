@@ -292,6 +292,7 @@ See [Turn folding](#turn-folding) for what a fold keeps and how to open it.
 |-----|---------|--------------|-----------------|
 | `groupTools` | `true` | Folds the tool calls between two assistant text blocks (or a user message) into one summary line. Click it for one row per call, click a row for its output, click the `▾` header to fold. `false` gives every call its own box (a program's box still reads as its call list) | Always |
 | `groupOpen` | `false` | Starts each new group open (`▾` header, one row per call). Only the level a group is born with: clicking the header or `ctrl+o`'s collapse-all stays folded, and nothing is saved | Needs `groupTools` |
+| `thinkingOpen` | `false` | Starts thinking blocks open instead of folded to a single `thinking` row, and keeps a settled final reply's thinking visible. Clicking an opened thinking block still folds it back | Always, with grouping on or off. A folded turn still hides process thinking until opened |
 | `toolRowLines` | `1` | Rows a call in an open group may take. With `2`, a call that does not fit goes on to a second row. Calls that fit keep one | Needs `groupTools` |
 | `alwaysShowTools` | `["edit", "write"]` | Tools that never fold: they keep their own box and end the group before them. `[]` folds edits and writes like everything else | Needs `groupTools`; with it off every tool has its own box anyway. A folded turn still hides these boxes |
 
@@ -336,6 +337,20 @@ and yellow for extension notices.
 |-----|---------|--------------|-----------------|
 | `backgroundJobs` | `true` | A call that started a job shows the job's live state on a row under it, and a failure in the group's summary. A running job keeps its row while its group is folded; a finished one folds away. The spinner turns once a second for a job's first 5 minutes, then stands still | Needs pi-processes, or an extension that reports its jobs. Works with every layout: grouped, `groupTools: false` and `alwaysShowTools`. Sub-agents are not jobs: their rows stay with this off |
 | `hideJobNotifications` | `true` | Stops drawing a message that reports on work a call launched (a job's `[process] "ticker" matched stdout: READY`, a sub-agent's notice) in any frame where that call is drawn, folded included: its row says the same and opens to the message's text. What the row cannot hold (a job's matched log line) lands on a row under the job, and a folded turn counts them (`· 2 matched`). The model still receives every message | A message whose call is not drawn (compacted away, another branch, a launching call not recorded) or that carries an image keeps its own block, so nothing is lost |
+
+### What other extensions add to a run
+
+Other extensions put rows in the transcript that belong to a run but are not its process: a one-line notice
+(`💾 Memory auto-reviewed and updated`), a message such as a job's completion card, or a prompt an extension sends
+in your name (a goal's "Continue the active /goal", a scheduled task firing). These keys hand them to the run
+they arrived in. Folded, the run draws none of them and its summary counts them (`· 1 prompt · 2 messages ·
+3 notices`); open, each draws where it arrived. The model still reads every message. All three are off by default.
+
+| Key | Default | What it does | When it applies |
+|-----|---------|--------------|-----------------|
+| `foldNotices` | `false` | Folds an extension's info notice (`ctx.ui.notify`) into the run it arrived in, or into the run that just ended when it comes after, until you press Enter | Needs `collapseTurns`. Warnings, errors and pi's own status rows keep their rows. Notices are not saved in the session, so a reloaded one is gone either way |
+| `foldMessages` | `[]` | Folds extension messages of these `customType`s into their run, for example `["scheduled-task", "background-task-notification"]`. A folded message is counted, not read: a type that can report a failure folds that failure into `N messages` too | Needs `collapseTurns`. A message the model is woken by still wakes it. A message that names the call it reports on already hangs under that call, so it is not folded or counted here |
+| `foldPrompts` | `[]` | Folds a user message whose text matches one of these patterns (JavaScript regular expressions; start one with `^` to match from the start of the text), for example `["^Goal mode is active", "^Continue the active /goal", "^\\[Scheduled task "]`. A pattern that does not compile is left out | Needs `collapseTurns`. Match only what extensions send: a pattern that matches your own messages folds them too |
 
 ### Other
 

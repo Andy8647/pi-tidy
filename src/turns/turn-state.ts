@@ -42,6 +42,8 @@ export interface Turn {
   startedAt?: number;
   endedAt?: number;
   outcome: TurnOutcome;
+  /** The run settled on its own with calls in its last message: those calls ended it (a tool's `terminate`). */
+  endedOnCalls?: boolean;
   toolMs?: number;
   open?: boolean;
   /** Bumped on every mutation, so a per-frame summary can tell it went stale. */
@@ -53,6 +55,8 @@ export interface SavedTurn {
   endedAt: number;
   outcome: TurnOutcome;
   toolMs?: number;
+  /** Set only when true. An entry without it is read as before: words beside calls are a step. */
+  endedOnCalls?: true;
 }
 export const TURN_ENTRY = "pi-tidy:turn";
 
@@ -128,7 +132,16 @@ function finishText(turn: Turn): void {
     else if (last.stopReason === "aborted") turn.outcome = "interrupted";
     else if (last.stopReason === "length") turn.outcome = "incomplete";
   }
-  turn.final = last && hasText(last) && !last.content.some((block: any) => block.type === "toolCall") ? turn.lastAssistant : undefined;
+  // The reply is the run's last words: a later tool-only step (a task-list update) must not hide it.
+  // Words beside calls are a step, unless those calls ended the run. A run that failed or was
+  // stopped after its words shows that, not the words before it.
+  let words: string | undefined;
+  for (const [key, message] of turn.messages) if (message.role === "assistant" && hasText(message)) words = key;
+  const said = words === undefined ? undefined : turn.messages.get(words);
+  const hasCalls = said?.content.some((block: any) => block.type === "toolCall") ?? false;
+  const isLast = words === turn.lastAssistant;
+  const failed = !isLast && ["error", "interrupted", "incomplete"].includes(turn.outcome);
+  turn.final = words !== undefined && !failed && (!hasCalls || (isLast && turn.endedOnCalls === true)) ? words : undefined;
 }
 
 /** Session-scoped state; messages and tools bind once, not by render order. */
@@ -138,6 +151,8 @@ export class TurnStore {
   /** A nested call's id → the call that ran it: the call that stands in for it on screen. */
   parentOf = new Map<string, string>();
   current?: Turn;
+  /** The run that settled last: a notice that arrives once it is over still belongs to it. */
+  last?: Turn;
   private toolStarts = new Map<string, number>();
   private toolIntervals: [number, number][] = [];
   pendingLlmAt?: number;
@@ -174,7 +189,7 @@ export class TurnStore {
     if (message.role === "user" && this.current.firstAssistant !== undefined) {
       // End the segment where the message was typed, not where it was delivered:
       // the two then meet, and neither one claims the other's time.
-      const saved = this.settle(false, message.timestamp ?? Date.now());
+      const saved = this.settle(false, message.timestamp ?? Date.now(), true);
       if (saved) { this.begin(saved.endedAt); closed = saved; }
     }
     const turn = this.current;
@@ -219,6 +234,13 @@ export class TurnStore {
       }
     }
     return closed;
+  }
+  /** Put a message in a run that already has its own messages, so it folds and counts with them. */
+  attach(turn: Turn, message: TurnMessage): void {
+    const key = messageKey(message);
+    if (!key || this.byMessage.has(key)) return;
+    add(turn, key, message);
+    this.byMessage.set(key, turn);
   }
   requestStart(now = Date.now()): void {
     if (this.current && this.toolStarts.size === 0) {
@@ -291,22 +313,27 @@ export class TurnStore {
     if (turn === this.current && this.pendingLlmAt !== undefined) intervals.push([this.pendingLlmAt, now]);
     return intervals.length ? unionMs(intervals) : undefined;
   }
-  settle(aborted: boolean, now = Date.now()): SavedTurn | undefined {
+  /** `steered`: your message closed the run, so calls in its last message are a step it never finished. */
+  settle(aborted: boolean, now = Date.now(), steered = false): SavedTurn | undefined {
     const turn = this.current;
     if (!turn) return undefined;
     turn.version = (turn.version ?? 0) + 1;
-    const reason = turn.lastAssistant && turn.messages.get(turn.lastAssistant)?.stopReason;
+    const lastStep = turn.lastAssistant ? turn.messages.get(turn.lastAssistant) : undefined;
+    const reason = lastStep?.stopReason;
     turn.outcome = aborted || this.settlementOutcome === "aborted" || reason === "aborted" ? "interrupted"
       : this.settlementOutcome === "error" || reason === "error" ? "error" : reason === "length" ? "incomplete" : "completed";
+    turn.endedOnCalls = !steered && turn.outcome === "completed" && !!lastStep?.content?.some((block: any) => block.type === "toolCall");
     turn.endedAt = now;
     turn.toolMs = this.toolTime(turn, now);
     finishText(turn);
     this.current = undefined;
+    this.last = turn;
     this.pendingLlmAt = undefined;
     this.pendingRequestAt = undefined;
     this.pendingFirstTokenAt = undefined;
     this.pendingStepKey = undefined;
-    return { keys: [...turn.messages.keys()], startedAt: turn.startedAt!, endedAt: now, outcome: turn.outcome, toolMs: turn.toolMs };
+    return { keys: [...turn.messages.keys()], startedAt: turn.startedAt!, endedAt: now, outcome: turn.outcome, toolMs: turn.toolMs,
+      ...(turn.endedOnCalls ? { endedOnCalls: true as const } : {}) };
   }
   private noteNested(message: TurnMessage): void {
     if (message.role !== "toolResult" || !message.toolCallId) return;
@@ -317,13 +344,53 @@ export class TurnStore {
     this.byTool.clear();
     this.parentOf.clear();
     this.current = undefined;
+    this.last = undefined;
     this.pendingLlmAt = undefined;
     let legacy: Turn | undefined;
+    // A custom message is a `custom_message` entry, not a `message` one. pi stamps
+    // `appMessage.timestamp` when creating/queuing the message (which `saved.keys`
+    // records), while `appendCustomMessageEntry` writes a fresh `entry.timestamp`
+    // later on `message_end`, so key equality almost never matches on reload. Place
+    // custom messages by their chronological position relative to `TURN_ENTRY`
+    // boundaries and `saved.startedAt`, preserving their order inside each turn.
+    type RestoredCustom = {
+      key: string;
+      message: TurnMessage;
+      after?: string;
+      afterTurnBoundary: boolean;
+      placed?: boolean;
+    };
+    const allCustoms: RestoredCustom[] = [];
+    const customsByKey = new Map<string, RestoredCustom>();
+    let pendingCustoms: RestoredCustom[] = [];
+    let previous: string | undefined;
+    let sinceBoundary = true;
+    const placeCustom = (turn: Turn, record: RestoredCustom) => {
+      record.placed = true;
+      const existing = turn.messages.get(record.key);
+      if (existing && (existing as any).display !== false && (record.message as any).display === false) return;
+      add(turn, record.key, record.message);
+      this.byMessage.set(record.key, turn);
+    };
     for (const entry of entries) {
-      if (entry.type === "message") {
+      if (entry.type === "custom_message") {
+        const message = { role: "custom", customType: entry.customType, content: entry.content, display: entry.display, details: entry.details, timestamp: Date.parse(entry.timestamp) } as TurnMessage;
+        const key = messageKey(message);
+        if (key) {
+          const record: RestoredCustom = { key, message, after: previous, afterTurnBoundary: sinceBoundary };
+          allCustoms.push(record);
+          pendingCustoms.push(record);
+          const current = customsByKey.get(key);
+          if (!current || ((current.message as any).display === false && (message as any).display !== false)) {
+            customsByKey.set(key, record);
+          }
+        }
+      } else if (entry.type === "message") {
         const message = entry.message as TurnMessage;
         const key = messageKey(message);
         if (!key) continue;
+        previous = key;
+        sinceBoundary = false;
         this.noteNested(message);
         if (!legacy || message.role === "user") legacy = newTurn();
         legacy.outcome = "unknown";
@@ -336,13 +403,42 @@ export class TurnStore {
         if (!Array.isArray(saved?.keys) || !saved.keys.every((key) => typeof key === "string") ||
           !Number.isFinite(saved.startedAt) || !Number.isFinite(saved.endedAt) || saved.endedAt < saved.startedAt ||
           !["completed", "interrupted", "error", "incomplete", "unknown"].includes(saved.outcome)) continue;
+        const savedKeySet = new Set(saved.keys);
+        let leadingCustomKeys = 0;
+        while (leadingCustomKeys < saved.keys.length && saved.keys[leadingCustomKeys]!.startsWith("custom:")) leadingCustomKeys++;
+        const boundaryCustoms = pendingCustoms.filter((record) => record.afterTurnBoundary);
+        const midCustoms = pendingCustoms.filter((record) => !record.afterTurnBoundary);
+        const waking = new Set<RestoredCustom>();
+        for (const record of boundaryCustoms) {
+          if (savedKeySet.has(record.key) || (leadingCustomKeys > 0 && typeof record.message.timestamp === "number" && record.message.timestamp >= saved.startedAt)) {
+            waking.add(record);
+          }
+        }
+        // Fallback for a 1ms clock skew when the saved turn explicitly starts on custom messages.
+        for (let i = boundaryCustoms.length - 1; i >= 0 && waking.size < leadingCustomKeys; i--) {
+          waking.add(boundaryCustoms[i]!);
+        }
+        const leading = boundaryCustoms.filter((record) => waking.has(record));
+        const byAfter = new Map<string, RestoredCustom[]>();
+        for (const record of midCustoms) {
+          if (!record.after) continue;
+          const bucket = byAfter.get(record.after);
+          if (bucket) bucket.push(record);
+          else byAfter.set(record.after, [record]);
+        }
         // An entry an older version wrote covers the whole run, steering and
         // follow-ups included. The messages are all here, so rebuild the runs a
         // live session makes now: a user message after the first answer opens
         // one, at the moment it was typed. Only one run's tool time was saved,
         // and it cannot be handed to the runs that time was split between.
         const segments: Turn[] = [newTurn(saved.startedAt)];
+        for (const record of leading) placeCustom(segments[0]!, record);
         for (const key of saved.keys) {
+          const customExact = customsByKey.get(key);
+          if (customExact) {
+            if (!customExact.placed) placeCustom(segments[segments.length - 1]!, customExact);
+            continue;
+          }
           const message = this.byMessage.get(key)?.messages.get(key);
           if (!message) continue;
           const last = segments[segments.length - 1]!;
@@ -353,18 +449,34 @@ export class TurnStore {
           const turn = segments[segments.length - 1]!;
           add(turn, key, message);
           this.byMessage.set(key, turn);
+          const followers = byAfter.get(key);
+          if (followers) {
+            for (const record of followers) if (!record.placed) placeCustom(turn, record);
+          }
+        }
+        for (const record of midCustoms) {
+          if (!record.placed) placeCustom(segments[segments.length - 1]!, record);
         }
         for (const turn of segments) turn.outcome = "unknown";
-        Object.assign(segments[segments.length - 1]!, { endedAt: saved.endedAt, outcome: saved.outcome,
+        Object.assign(segments[segments.length - 1]!, { endedAt: saved.endedAt, outcome: saved.outcome, endedOnCalls: saved.endedOnCalls === true,
           toolMs: segments.length === 1 && typeof saved.toolMs === "number" && Number.isFinite(saved.toolMs) && saved.toolMs >= 0
             ? saved.toolMs : undefined });
         for (const turn of segments) {
           finishText(turn);
           for (const id of turn.tools.keys()) this.byTool.set(id, turn);
         }
+        pendingCustoms = [];
+        sinceBoundary = true;
         legacy = undefined;
       }
     }
+    for (const record of allCustoms) {
+      if (record.placed) continue;
+      const turn = record.after ? this.byMessage.get(record.after) : undefined;
+      if (!turn) continue;
+      placeCustom(turn, record);
+    }
+    if (previous) this.last = this.byMessage.get(previous);
   }
 }
 
@@ -400,11 +512,35 @@ export function expandTurnForTool(id: string | undefined, open: boolean): void {
   const turn = turnStore.get().byTool.get(id);
   if (turn) turn.open = open;
 }
-/** The call belongs to a turn that is open, so it hangs on that turn's rail. */
+const after = new WeakMap<Turn, { version: number | undefined; keys: Set<string>; tools: Set<string> }>();
+
+/**
+ * What an open run draws after its reply: the steps that came after it, and the calls
+ * of the reply and of those steps. They sit below the reply's closing edge, so they
+ * draw plain instead of on the run's line.
+ */
+export function pastReply(turn: Turn): { keys: ReadonlySet<string>; tools: ReadonlySet<string> } {
+  const cached = after.get(turn);
+  if (cached && cached.version === turn.version) return cached;
+  const keys = new Set<string>();
+  const tools = new Set<string>();
+  let seen = false;
+  for (const [key, message] of turn.messages) {
+    if (key === turn.final) seen = true;
+    else if (seen) keys.add(key);
+    if (seen && message.role === "assistant") {
+      for (const block of message.content ?? []) if (block.type === "toolCall") tools.add(block.id);
+    }
+  }
+  const value = { version: turn.version, keys, tools };
+  after.set(turn, value);
+  return value;
+}
+/** The call belongs to a turn that is open, and not past its reply, so it hangs on that turn's rail. */
 export function railTurnTool(id: string | undefined): boolean {
   if (!id || turnOptions.get().collapseTurns === "off") return false;
   const turn = turnStore.get().byTool.get(id);
-  return !!turn && !folded(turn);
+  return !!turn && !folded(turn) && !pastReply(turn).tools.has(id);
 }
 export function hideTurnTool(id: string | undefined): boolean {
   if (!id || turnOptions.get().collapseTurns === "off") return false;
