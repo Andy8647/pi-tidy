@@ -1,7 +1,8 @@
 /**
  * Rounded transparent frames for the message boxes pi draws outside tool
- * calls: compaction / branch summaries, extension custom messages and your
- * messages. In the "rail" style the same boxes lose their sides and corners.
+ * calls: compaction / branch summaries, extension custom messages and entries,
+ * and your messages. In the "rail" style the same boxes lose their sides and
+ * corners.
  *
  * Options live in global slots (see live.ts): every call updates them, and only
  * the first one installs the prototype patches, so a `/reload` with different
@@ -13,9 +14,10 @@ import {
   CompactionSummaryMessageComponent,
   CustomMessageComponent,
   getMarkdownTheme,
+  InteractiveMode,
   UserMessageComponent,
 } from "@earendil-works/pi-coding-agent";
-import { Markdown, visibleWidth } from "@earendil-works/pi-tui";
+import { Container, Markdown, visibleWidth } from "@earendil-works/pi-tui";
 import {
   clipToWidth,
   drawFrame,
@@ -329,7 +331,11 @@ function frameNotice(
 
 function customKindIcon(component: ContainerBoxInternals, icons: boolean): string {
   if (!icons) return "";
-  const type = (component as unknown as { message?: { customType?: unknown } }).message?.customType;
+  const carrier = component as unknown as {
+    message?: { customType?: unknown };
+    entry?: { customType?: unknown };
+  };
+  const type = carrier.message?.customType ?? carrier.entry?.customType;
   // pi-subagents names its fourteen notice types `subagent-…`/`subagent_…`; the
   // rest are extensions with no glyph of their own, and get the custom one.
   return typeof type === "string" && type.startsWith("subagent") ? TOOL_ICONS.subagent! : MESSAGE_ICONS.custom;
@@ -383,168 +389,164 @@ function frameCustom(
   return out;
 }
 
-export function patchContainerBoxes(
-  borderColors: { user: string; custom: string },
-  options: ContainerBoxOptions = {},
-): void {
-  const { icons = false, includeUser = false, userOpen = false, enabled = true, userAlign = "left", userMaxWidth = "auto", userFill = false, userTime = true, timeFormat = "auto", headerStyle = "inline" } = options;
-  containerOptions.set({ enabled, borderColors, icons, includeUser, userOpen, userAlign, userMaxWidth, userFill, userTime, timeFormat, headerStyle });
-  if (!enabled && !includeUser) return;
-  if (includeUser) installUserMessageTimes();
+type PatchedContainerProto = ContainerBoxInternals & { __toolboxFramed?: boolean };
 
-  const patch = (cls: { prototype: unknown }, kind: "user" | "custom") => {
-    const proto = cls.prototype as ContainerBoxInternals & { __toolboxFramed?: boolean };
-    if (proto.__toolboxFramed) return;
-    proto.__toolboxFramed = true;
+const CUSTOM_ENTRY_PATCH = Symbol.for("pi-tidy:custom-entry-patch");
+const customEntryProto = liveSlot<PatchedContainerProto | undefined>("custom-entry-proto", undefined);
 
-    const originalRender = proto.render;
-    const icon = MESSAGE_ICONS[kind];
-    const isUserMessage = kind === "user";
+function patchContainerPrototype(rawProto: unknown, kind: "user" | "custom"): void {
+  const proto = rawProto as PatchedContainerProto;
+  if (!proto || proto.__toolboxFramed) return;
+  proto.__toolboxFramed = true;
 
-    proto.render = function (this: ContainerBoxInternals, width: number): string[] {
-      const live = containerOptions.get();
-      const theme = getTheme();
-      if (!theme || !framing(live, isUserMessage) || !tidyEnabled.get()) {
-        return originalRender.call(this, width);
-      }
-      try {
-        // pi-subagents' notices are drawn from the message itself: the label in
-        // the border, the text the model read as the body. Its own component is
-        // not drawn — the first row of it is that label, and its
-        // `(ctrl+o to expand)` was chrome on a row that is already a header.
-        const message = (this as unknown as { message?: Parameters<typeof noticeLabel>[0] & { content?: unknown } }).message;
-        const notice = noticeLabel(message);
-        // A notice with nothing to say keeps its renderer: an empty frame would
-        // hide whatever its rows were.
-        if (notice && (notice.name || notice.status || noticeText(message).trim())) {
-          this.__customFrame = undefined;
-          return frameNotice(this, notice, width, live, theme);
-        }
-        // Everything else: the extension owns the rows, Tidy owns the frame around
-        // them. Its fills go and its blank edges are trimmed, and its kind goes in
-        // the top border instead of the `[type]` row pi's own box would draw.
-        const custom = this.customComponent;
-        if (custom && typeof custom.render === "function") return frameCustom(this, custom, width, live, theme);
-        const box = this.box ?? this.children[0];
-        if (!box) return originalRender.call(this, width);
+  const originalRender = proto.render;
+  const icon = MESSAGE_ICONS[kind];
+  const isUserMessage = kind === "user";
 
-        const { icons } = live;
-        const align = isUserMessage ? live.userAlign : "left";
-        const borderColor = live.borderColors[kind];
-        const userTime = isUserMessage && live.userTime ? (this as any)[USER_MESSAGE_TIME] : undefined;
-        // The clock is painted into the border every frame, but its text only
-        // changes when the day it belongs to rolls over. Key the cache on the
-        // minute the label was built for and format the two dates on a miss,
-        // not on every rendered row.
-        const labelMinute = isUserMessage && icons && typeof userTime === "number" ? Math.floor(Date.now() / 60_000) : 0;
-        const w = Math.max(4, width);
-        // A custom message's icon takes two cells of its first row; rendering
-        // the box narrower keeps every line lossless. A user message carries
-        // its icon in the label instead, and its text stops at its own cap.
-        const iconInRow = icons && !isUserMessage;
-        const boxWidth = isUserMessage ? userTextWidth(live.userMaxWidth, w) : w - 2;
-        const raw = box.render(iconInRow ? w - 4 : boxWidth).map(stripBackgroundFills);
-        let content = trimBlankEdges(raw);
-        if (content.length === 0) return [];
-        // A custom message's `[type]` row is a title too, and goes into the top
-        // border with the spacer under it. Only the custom kind: a user
-        // message's first row is its own text, which may well be a bare
-        // `[word]`, and a label there would be the user's, not ours.
-        const customType = (this as any).message?.customType;
-        const labelText = !isUserMessage && typeof customType === "string" ? `[${customType}]` : "";
-        const lifted = labelText && visibleText(content[0]).trim() === labelText ? trimTrailingSpaces(content[0]).trim() : "";
-        if (lifted) content = trimBlankEdges(content.slice(1));
-        if (iconInRow && !lifted) content[0] = ` ${icon} ${content[0].replace(/^ +/, "")}`;
-        const label = lifted && icons ? `${theme.fg(borderColor, icon)} ${lifted}` : lifted;
-
-        const sample = theme.fg(borderColor, "·");
-        const cache = this.__msgFrameCache;
-        const revision = optionsRevision();
-        if (
-          cache &&
-          cache.width === w &&
-          cache.sample === sample &&
-          cache.revision === revision &&
-          cache.labelMinute === labelMinute &&
-          cache.labelTime === userTime &&
-          sameLines(cache.lines, content)
-        )
-          return isUserMessage ? finishUserChip(this, cache.out, icons, theme) : cache.out;
-
-        let header = isUserMessage && icons
-          ? messageHeader(
-              theme,
-              borderColor,
-              theme.fg(borderColor, icon),
-              typeof userTime === "number" ? italicDim(theme, formatMessageTime(userTime, live.timeFormat)) : "",
-              live.headerStyle,
-              w,
-            )
-          : undefined;
-
-        // A chip at the end of your message's label copies what you typed. With
-        // icons off there is no label but the chip, which reads `copy`.
-        const chip = isUserMessage && canCopyText() ? chipWord(theme, chipLabels(icons).copy, false) : "";
-        if (chip) header = header ? { ...header, label: `${header.label} ${chip}` } : { label: chip, lead: 1 };
-
-        // A leading blank row separates the box from the transcript above it.
-        // Custom messages need it: pi adds no spacer of its own there. A user
-        // message gets a `Spacer(1)` from pi already, and its top border is a
-        // separation in itself, so a second row reads as a stray gap.
-        let out: string[];
-        if (isUserMessage) {
-          // `╭─  ─╮`: the icon is the frame's, so the text starts on its own
-          // row and copies without it. No icons, no label: a plain top border.
-          const framed = hugContent(content, w, visibleWidth(header?.label ?? ""));
-          const frameWidth = live.userFill ? w : framed.width;
-          const frame = drawFrame(framed.lines, frameWidth, theme, borderColor, undefined, live.userOpen);
-          if (header) frame[0] = labeledTopBorder(frameWidth, theme, borderColor, header.label, align, header.lead, undefined, live.userOpen);
-          const indent = align === "right" ? " ".repeat(w - frameWidth) : "";
-          out = indent ? frame.map((line) => indent + line) : frame;
-        } else {
-          const framed = drawFrame(content, w, theme, borderColor);
-          if (label) framed[0] = labeledTopBorder(w, theme, borderColor, clipToWidth(label, Math.max(1, w - 6)));
-          out = ["", ...framed];
-        }
-        if (isUserMessage) {
-          out[0] = OSC133_ZONE_START + out[0];
-          out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
-        }
-        this.__msgFrameCache = { width: w, sample, revision, labelMinute, labelTime: userTime, lines: content, out };
-        return isUserMessage ? finishUserChip(this, out, icons, theme) : out;
-      } catch {
+  proto.render = function (this: ContainerBoxInternals, width: number): string[] {
+    const live = containerOptions.get();
+    const theme = getTheme();
+    if (!theme || !framing(live, isUserMessage) || !tidyEnabled.get()) {
+      return originalRender.call(this, width);
+    }
+    try {
+      // pi-subagents' notices are drawn from the message itself: the label in
+      // the border, the text the model read as the body. Its own component is
+      // not drawn — the first row of it is that label, and its
+      // `(ctrl+o to expand)` was chrome on a row that is already a header.
+      const message = (this as unknown as { message?: Parameters<typeof noticeLabel>[0] & { content?: unknown } }).message;
+      const notice = noticeLabel(message);
+      // A notice with nothing to say keeps its renderer: an empty frame would
+      // hide whatever its rows were.
+      if (notice && (notice.name || notice.status || noticeText(message).trim())) {
         this.__customFrame = undefined;
-        return originalRender.call(this, width);
+        return frameNotice(this, notice, width, live, theme);
       }
-    };
+      // Everything else: the extension owns the rows, Tidy owns the frame around
+      // them. Its fills go and its blank edges are trimmed, and its kind goes in
+      // the top border instead of the `[type]` row pi's own box would draw.
+      const custom = this.customComponent;
+      if (custom && typeof custom.render === "function") return frameCustom(this, custom, width, live, theme);
+      this.__customFrame = undefined;
+      const box = this.box ?? this.children[0];
+      if (!box) return originalRender.call(this, width);
 
-    // The rows inside the frame are the extension's, and the border moved them
-    // down one row and right two cells. pi's own handler would measure the
-    // child, not the frame, so without this a click lands a row above what it
-    // points at, and its column is off by the border.
-    const inheritedMouse = (proto as unknown as { handleMouse?: (event: any) => unknown }).handleMouse;
-    (proto as unknown as Record<string, unknown>).handleMouse = function (this: ContainerBoxInternals, event: any) {
-      const live = containerOptions.get();
-      if (!framing(live, isUserMessage) || !tidyEnabled.get()) return inheritedMouse?.call(this, event);
-      if (isUserMessage && this.__userChip) {
-        const chip = chipMouse(this, this.__userChip, event);
-        if (chip) return chip;
+      const { icons } = live;
+      const align = isUserMessage ? live.userAlign : "left";
+      const borderColor = live.borderColors[kind];
+      const userTime = isUserMessage && live.userTime ? (this as any)[USER_MESSAGE_TIME] : undefined;
+      // The clock is painted into the border every frame, but its text only
+      // changes when the day it belongs to rolls over. Key the cache on the
+      // minute the label was built for and format the two dates on a miss,
+      // not on every rendered row.
+      const labelMinute = isUserMessage && icons && typeof userTime === "number" ? Math.floor(Date.now() / 60_000) : 0;
+      const w = Math.max(4, width);
+      // A custom message's icon takes two cells of its first row; rendering
+      // the box narrower keeps every line lossless. A user message carries
+      // its icon in the label instead, and its text stops at its own cap.
+      const iconInRow = icons && !isUserMessage;
+      const boxWidth = isUserMessage ? userTextWidth(live.userMaxWidth, w) : w - 2;
+      const raw = box.render(iconInRow ? w - 4 : boxWidth).map(stripBackgroundFills);
+      let content = trimBlankEdges(raw);
+      if (content.length === 0) return [];
+      // A custom message's `[type]` row is a title too, and goes into the top
+      // border with the spacer under it. Only the custom kind: a user
+      // message's first row is its own text, which may well be a bare
+      // `[word]`, and a label there would be the user's, not ours.
+      const customType = (this as any).message?.customType;
+      const labelText = !isUserMessage && typeof customType === "string" ? `[${customType}]` : "";
+      const lifted = labelText && visibleText(content[0]).trim() === labelText ? trimTrailingSpaces(content[0]).trim() : "";
+      if (lifted) content = trimBlankEdges(content.slice(1));
+      if (iconInRow && !lifted) content[0] = ` ${icon} ${content[0].replace(/^ +/, "")}`;
+      const label = lifted && icons ? `${theme.fg(borderColor, icon)} ${lifted}` : lifted;
+
+      const sample = theme.fg(borderColor, "·");
+      const cache = this.__msgFrameCache;
+      const revision = optionsRevision();
+      if (
+        cache &&
+        cache.width === w &&
+        cache.sample === sample &&
+        cache.revision === revision &&
+        cache.labelMinute === labelMinute &&
+        cache.labelTime === userTime &&
+        sameLines(cache.lines, content)
+      )
+        return isUserMessage ? finishUserChip(this, cache.out, icons, theme) : cache.out;
+
+      let header = isUserMessage && icons
+        ? messageHeader(
+            theme,
+            borderColor,
+            theme.fg(borderColor, icon),
+            typeof userTime === "number" ? italicDim(theme, formatMessageTime(userTime, live.timeFormat)) : "",
+            live.headerStyle,
+            w,
+          )
+        : undefined;
+
+      // A chip at the end of your message's label copies what you typed. With
+      // icons off there is no label but the chip, which reads `copy`.
+      const chip = isUserMessage && canCopyText() ? chipWord(theme, chipLabels(icons).copy, false) : "";
+      if (chip) header = header ? { ...header, label: `${header.label} ${chip}` } : { label: chip, lead: 1 };
+
+      // A leading blank row separates the box from the transcript above it.
+      // Custom messages need it: pi adds no spacer of its own there. A user
+      // message gets a `Spacer(1)` from pi already, and its top border is a
+      // separation in itself, so a second row reads as a stray gap.
+      let out: string[];
+      if (isUserMessage) {
+        // `╭─  ─╮`: the icon is the frame's, so the text starts on its own
+        // row and copies without it. No icons, no label: a plain top border.
+        const framed = hugContent(content, w, visibleWidth(header?.label ?? ""));
+        const frameWidth = live.userFill ? w : framed.width;
+        const frame = drawFrame(framed.lines, frameWidth, theme, borderColor, undefined, live.userOpen);
+        if (header) frame[0] = labeledTopBorder(frameWidth, theme, borderColor, header.label, align, header.lead, undefined, live.userOpen);
+        const indent = align === "right" ? " ".repeat(w - frameWidth) : "";
+        out = indent ? frame.map((line) => indent + line) : frame;
+      } else {
+        const framed = drawFrame(content, w, theme, borderColor);
+        if (label) framed[0] = labeledTopBorder(w, theme, borderColor, clipToWidth(label, Math.max(1, w - 6)));
+        out = ["", ...framed];
       }
-      // A notice Tidy drew has no component under the pointer: the whole frame
-      // is the switch, and the rows are its own.
-      const notice = this.__noticeFrame;
-      if (notice) {
-        if (event?.y < 0 || event.y >= notice.rows) return undefined;
-        if (event.type !== "click" || (event.button !== "left" && event.button !== 0)) return undefined;
-        const message = (this as unknown as { message?: object }).message;
-        if (message) noticeOpen.set(message, !(noticeOpen.get(message) ?? (this as unknown as { _expanded?: boolean })._expanded === true));
-        return { handled: true, render: true };
+      if (isUserMessage) {
+        out[0] = OSC133_ZONE_START + out[0];
+        out[out.length - 1] = OSC133_ZONE_END + OSC133_ZONE_FINAL + out[out.length - 1];
       }
-      const geometry = this.__customFrame;
-      const inside = geometry && event?.y >= geometry.top && event.y < geometry.top + geometry.rows;
-      if (!geometry || !inside || typeof geometry.target.handleMouse !== "function") {
-        return inheritedMouse?.call(this, event);
-      }
+      this.__msgFrameCache = { width: w, sample, revision, labelMinute, labelTime: userTime, lines: content, out };
+      return isUserMessage ? finishUserChip(this, out, icons, theme) : out;
+    } catch {
+      this.__customFrame = undefined;
+      return originalRender.call(this, width);
+    }
+  };
+
+  // The rows inside the frame are the extension's, and the border moved them
+  // down one row and right two cells. pi's own handler would measure the
+  // child, not the frame, so without this a click lands a row above what it
+  // points at, and its column is off by the border.
+  const inheritedMouse = (proto as unknown as { handleMouse?: (event: any) => unknown }).handleMouse;
+  (proto as unknown as Record<string, unknown>).handleMouse = function (this: ContainerBoxInternals, event: any) {
+    const live = containerOptions.get();
+    if (!framing(live, isUserMessage) || !tidyEnabled.get()) return inheritedMouse?.call(this, event);
+    if (isUserMessage && this.__userChip) {
+      const chip = chipMouse(this, this.__userChip, event);
+      if (chip) return chip;
+    }
+    // A notice Tidy drew has no component under the pointer: the whole frame
+    // is the switch, and the rows are its own.
+    const notice = this.__noticeFrame;
+    if (notice) {
+      if (event?.y < 0 || event.y >= notice.rows) return undefined;
+      if (event.type !== "click" || (event.button !== "left" && event.button !== 0)) return undefined;
+      const message = (this as unknown as { message?: object }).message;
+      if (message) noticeOpen.set(message, !(noticeOpen.get(message) ?? (this as unknown as { _expanded?: boolean })._expanded === true));
+      return { handled: true, render: true };
+    }
+    const geometry = this.__customFrame;
+    if (geometry) {
+      const inside = event?.y >= geometry.top && event.y < geometry.top + geometry.rows;
+      if (!inside || typeof geometry.target.handleMouse !== "function") return undefined;
       return geometry.target.handleMouse({
         ...event,
         x: event.x - geometry.inset,
@@ -552,11 +554,84 @@ export function patchContainerBoxes(
         width: geometry.width,
         height: geometry.height,
       });
-    };
+    }
+    return inheritedMouse?.call(this, event);
   };
+}
 
-  if (includeUser) patch(UserMessageComponent, "user");
-  if (enabled) patch(CustomMessageComponent, "custom");
+function findAddedCustomEntry(
+  children: unknown[],
+  before: number,
+  streamingIndex: number,
+): ContainerBoxInternals | undefined {
+  const added = children.length - before;
+  if (added <= 0) return undefined;
+  const start = streamingIndex >= 0 ? streamingIndex : before;
+  const end = Math.min(children.length, start + added);
+  for (let i = start; i < end; i++) {
+    const child = children[i] as ContainerBoxInternals | undefined;
+    if (child && typeof child === "object" && typeof child.render === "function" && child.customComponent) {
+      return child;
+    }
+  }
+  return undefined;
+}
+
+/**
+ * pi does not export `CustomEntryComponent` (display-only session entries from
+ * `pi.registerEntryRenderer`). Watch `InteractiveMode.addCustomEntryToChat` so
+ * the first entry added reveals the class prototype; once discovered, we patch
+ * it the same way as `CustomMessageComponent` (or leave it untouched while
+ * `frameMessages` is off, and patch it immediately if enabled later).
+ */
+function installCustomEntryPatch(): void {
+  const interactive = (InteractiveMode as unknown as { prototype?: Record<string, unknown> })?.prototype;
+  const original = interactive?.addCustomEntryToChat as
+    | (((this: any, entry: unknown) => unknown) & { [CUSTOM_ENTRY_PATCH]?: boolean })
+    | undefined;
+  if (typeof original !== "function" || original[CUSTOM_ENTRY_PATCH]) return;
+  const wrapped = function (this: any, entry: unknown) {
+    const known = customEntryProto.get();
+    if (known) {
+      if (!known.__toolboxFramed && containerOptions.get()?.enabled) patchContainerPrototype(known, "custom");
+      return original.call(this, entry);
+    }
+    const chat = this?.chatContainer;
+    const children = Array.isArray(chat?.children) ? chat.children : undefined;
+    const before = children ? children.length : -1;
+    const streamingIndex = children && this?.streamingComponent ? children.indexOf(this.streamingComponent) : -1;
+    const result = original.call(this, entry);
+    if (children && before >= 0 && children.length > before) {
+      const added = findAddedCustomEntry(children, before, streamingIndex);
+      const rawProto: unknown = added ? Object.getPrototypeOf(added) : null;
+      if (rawProto && rawProto !== Container.prototype && rawProto !== Object.prototype) {
+        const proto = rawProto as PatchedContainerProto;
+        customEntryProto.set(proto);
+        if (containerOptions.get()?.enabled) patchContainerPrototype(proto, "custom");
+      }
+    }
+    return result;
+  };
+  (wrapped as any)[CUSTOM_ENTRY_PATCH] = true;
+  interactive!.addCustomEntryToChat = wrapped;
+}
+
+export function patchContainerBoxes(
+  borderColors: { user: string; custom: string },
+  options: ContainerBoxOptions = {},
+): void {
+  const { icons = false, includeUser = false, userOpen = false, enabled = true, userAlign = "left", userMaxWidth = "auto", userFill = false, userTime = true, timeFormat = "auto", headerStyle = "inline" } = options;
+  containerOptions.set({ enabled, borderColors, icons, includeUser, userOpen, userAlign, userMaxWidth, userFill, userTime, timeFormat, headerStyle });
+  installCustomEntryPatch();
+  if (!enabled && !includeUser) return;
+  if (includeUser) installUserMessageTimes();
+
+  if (includeUser) patchContainerPrototype(UserMessageComponent.prototype, "user");
+  if (enabled) {
+    patchContainerPrototype(CustomMessageComponent.prototype, "custom");
+    const entryProto = customEntryProto.get();
+    if (entryProto) patchContainerPrototype(entryProto, "custom");
+  }
 }
 
 /**

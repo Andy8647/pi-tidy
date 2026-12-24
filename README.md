@@ -283,7 +283,7 @@ See [Turn folding](#turn-folding) for what a fold keeps and how to open it.
 
 | Key | Default | What it does | When it applies |
 |-----|---------|--------------|-----------------|
-| `frameMessages` | `true` | Draws compaction, branch and custom messages, and your own `!` / `!!` commands, in `style` | A custom message drawn by another extension's own renderer keeps its rows inside the frame and loses its fill (see below). Does not affect your messages, the final reply or tool boxes: their styles are their own keys |
+| `frameMessages` | `true` | Draws compaction, branch, custom messages and session entries, and your own `!` / `!!` commands, in `style` | A custom message or display-only session entry (`registerEntryRenderer`) drawn by another extension keeps its rows inside the frame and loses its fill (see below). Does not affect your messages, the final reply or tool boxes: their styles are their own keys |
 | `messageBorderColors` | `{ "assistant": "border", "user": "border", "compaction": "customMessageLabel", "branch": "mdCode", "custom": "warning" }` | Border color per message kind, merged over the defaults | A `/skill` invocation is a user message and takes `user`; a `skill` key is no longer read. `assistant` colors the final reply's edges, its code blocks' rules and an opened run's line (the model's name in the top edge stays `accent`), and needs `finalReplyStyle` or `collapseTurns`. `user` colors every edge of your message, whatever its style, and your `!` commands. The rest need `frameMessages` |
 
 ### Tool folding
@@ -386,10 +386,12 @@ of it shows until a click, and the type's own `(ctrl+o to expand)` is gone. The
 label comes from `details` — `runs[].agent` and `runs[].status` for a completion
 notice, `event.agent` and `event.type` for a control notice, and the same fields
 on the eleven other types wherever they exist, so a notice that names nobody is
-still drawn, with the glyph alone. Session *entries* (pi-subagents' `reply sent
-to …`) are not covered: they render through `CustomEntryComponent`, which pi does
-not export, and the entry renderer registry answers whichever extension
-registered first.
+still drawn, with the glyph alone. Display-only session *entries* registered
+through `pi.registerEntryRenderer` get the same framing as custom extension
+messages: `CustomEntryComponent` is not exported by pi, so tidy hooks
+`InteractiveMode.addCustomEntryToChat` to discover its prototype on the first
+entry and strips its background fills while preserving its rows, `ctrl+o`
+expansion and click coordinates.
 
 `!` bash-mode runs are framed as the user's
 rather than as a tool's: the agent's bash box changes color with its state,
@@ -519,7 +521,7 @@ clipboard, and the same on a reply's code block (see `codeBlocks`) and on a quot
 copies its Markdown rather than its rendered text.
 
 A row you can click lights up under the pointer, and the pointer turns into a hand
-while it is on one (OSC 22: Ghostty, kitty, foot and WezTerm draw it; other
+while it is on one (OSC 22: Ghostty, kitty and foot draw it; other
 terminals ignore it). Under tmux, zellij or screen pi only reports motion with a button
 held, so there is no hover there.
 
